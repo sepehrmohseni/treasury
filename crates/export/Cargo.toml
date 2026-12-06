@@ -2,6 +2,7 @@
 name = "treasury-export"
 description = "Streaming exports: CSV, NDJSON, JSON, Parquet and SQL INSERT"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

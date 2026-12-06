@@ -2,6 +2,7 @@
 name = "treasury-runtime"
 description = "Connections, guardrail flow and running statements, shared by the app and the command line"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

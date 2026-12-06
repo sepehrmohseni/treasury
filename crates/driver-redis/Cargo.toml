@@ -2,6 +2,7 @@
 name = "treasury-driver-redis"
 description = "The Redis and Valkey driver: standalone, Sentinel and Cluster, with a key browser"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

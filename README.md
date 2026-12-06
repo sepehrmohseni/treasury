@@ -1,5 +1,11 @@
 # Treasury
 
+**[Download](https://github.com/sepehrmohseni/treasury/releases/latest)** ·
+[Website](https://sepehrmohseni.github.io/treasury/) ·
+[Source on GitHub](https://github.com/sepehrmohseni/treasury) ·
+[Report a problem](https://github.com/sepehrmohseni/treasury/issues) ·
+By [Sepehr Mohseni](https://sepehrmohseni.com)
+
 Treasury is an open-source database client for PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB,
 Redis and Valkey, with a desktop app and a command line tool. It reads each statement before the
 server does: it knows which ones write, shows how many rows an UPDATE or DELETE would change, and
@@ -89,6 +95,8 @@ system the visitor's browser reports; `scripts/test_site_downloads.py` and
 `scripts/test_download_os.js` test both.
 
 ## License
+
+Copyright (c) 2026 [Sepehr Mohseni](https://sepehrmohseni.com).
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
 at your option.

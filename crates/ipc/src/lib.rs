@@ -63,6 +63,45 @@ impl Setting {
     }
 }
 
+/// A web page the About dialog opens in the browser. The interface can name only these, so it
+/// cannot ask the app to open any other address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Link {
+    /// The project page, with the downloads.
+    Site,
+    /// The source code.
+    Source,
+    /// Every release, with its notes and installers.
+    Releases,
+    /// Where problems are reported.
+    Issues,
+    /// The author's website.
+    Author,
+}
+
+impl Link {
+    /// Every link.
+    pub const ALL: [Link; 5] = [
+        Link::Site,
+        Link::Source,
+        Link::Releases,
+        Link::Issues,
+        Link::Author,
+    ];
+
+    /// Its address.
+    pub fn url(self) -> &'static str {
+        match self {
+            Link::Site => "https://sepehrmohseni.github.io/treasury/",
+            Link::Source => "https://github.com/sepehrmohseni/treasury",
+            Link::Releases => "https://github.com/sepehrmohseni/treasury/releases",
+            Link::Issues => "https://github.com/sepehrmohseni/treasury/issues",
+            Link::Author => "https://sepehrmohseni.com",
+        }
+    }
+}
+
 /// Facts the interface needs at start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppFacts {
@@ -379,6 +418,22 @@ mod tests {
             );
         }
         assert!(serde_json::from_value::<Setting>(serde_json::Value::from("password")).is_err());
+    }
+
+    #[test]
+    fn only_the_known_links_open() {
+        for l in Link::ALL {
+            let name = serde_json::to_value(l).unwrap();
+            assert_eq!(serde_json::from_value::<Link>(name).unwrap(), l);
+            assert!(l.url().starts_with("https://"), "{l:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(Link::Author).unwrap(),
+            serde_json::Value::from("author")
+        );
+        assert!(
+            serde_json::from_value::<Link>(serde_json::Value::from("https://example.com")).is_err()
+        );
     }
 
     #[test]

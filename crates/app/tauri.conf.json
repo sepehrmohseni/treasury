@@ -38,7 +38,8 @@
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "A database client that reads your SQL before the server does",
-    "copyright": "The Treasury Authors",
+    "publisher": "Sepehr Mohseni",
+    "copyright": "Copyright (c) 2026 Sepehr Mohseni",
     "licenseFile": "../../LICENSE-MIT",
     "macOS": { "signingIdentity": "-", "minimumSystemVersion": "11.0" },
     "icon": [

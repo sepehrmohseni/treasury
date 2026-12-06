@@ -774,6 +774,23 @@ mod desktop {
         s.wait(".dialog .update-check .install", 10);
         s.wait_text(".statusbar .update", "Treasury 99.0.0 is available", 10);
         shot("21-settings");
+        // About names the version, the author and the license.
+        s.click_css(".dialog footer .about");
+        let about = s.wait_text(".dialog.about", "Sepehr Mohseni", 10);
+        assert!(about.contains("MIT or Apache-2.0"), "{about}");
+        assert!(
+            about.contains("Copyright (c) 2026 Sepehr Mohseni"),
+            "{about}"
+        );
+        s.wait_script(
+            "return /^\\d+\\.\\d+\\.\\d+/.test(document.querySelector('.about-name .version').innerText)",
+            10,
+        );
+        shot("21b-about");
+        s.click_css(".dialog.about footer .btn.primary");
+        s.wait_script("return !document.querySelector('.dialog.about')", 10);
+        s.click_css(".brand .settings");
+        s.wait("#st-theme", 10);
         s.click_css(".dialog .walkthrough");
         s.wait_text(".tour", "Your first five minutes", 10);
 
@@ -819,7 +836,7 @@ mod desktop {
             10,
         );
         assert!(s.find(".statusbar .update").is_none());
-        s.click_css(".dialog footer .btn:not(.primary)");
+        s.click_css(".dialog footer .btn:not(.primary):not(.about)");
 
         // The history kept from before the restart, and clearing it.
         s.click_css(".side-views .view-history");

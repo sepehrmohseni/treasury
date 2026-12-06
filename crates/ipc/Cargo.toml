@@ -2,6 +2,7 @@
 name = "treasury-ipc"
 description = "The data the app and its interface exchange, shared so the two cannot drift"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

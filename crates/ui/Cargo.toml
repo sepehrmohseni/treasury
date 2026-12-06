@@ -2,6 +2,7 @@
 name = "treasury-ui"
 description = "The Treasury interface: Leptos compiled to WebAssembly, shown in the app's window"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

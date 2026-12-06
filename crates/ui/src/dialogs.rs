@@ -74,6 +74,7 @@ pub fn Dialogs() -> impl IntoView {
         } => view! { <CloseTabDialog tab=tab unsaved_text=unsaved_text pending=pending /> }
             .into_any(),
         Dialog::Settings => view! { <SettingsDialog /> }.into_any(),
+        Dialog::About => view! { <AboutDialog /> }.into_any(),
         Dialog::Palette => view! { <crate::palette::Palette /> }.into_any(),
         Dialog::ReviewEdits {
             result,
@@ -1368,8 +1369,67 @@ fn SettingsDialog() -> impl IntoView {
                 </div>
                 {move || error.get().map(|e| view! { <div class="note danger dialog-alert" role="alert">{e}</div> })}
                 <footer>
+                    <button class="btn about" on:click=move |_| state.dialog.set(Dialog::About)>"About Treasury"</button>
                     <button class="btn" on:click=move |_| close()>"Cancel"</button>
                     <button class="btn primary" on:click=save>"Save"</button>
+                </footer>
+            </div>
+        </div>
+    }
+}
+
+/// The version, the license, who wrote Treasury, and where its source, releases and issues are.
+#[component]
+fn AboutDialog() -> impl IntoView {
+    let state = ui();
+    let error = RwSignal::new(None::<String>);
+    let open = move |link: treasury_ipc::Link| {
+        error.set(None);
+        leptos::task::spawn_local(async move {
+            if let Err(e) =
+                ipc::call::<_, ()>("open_link", &serde_json::json!({ "link": link })).await
+            {
+                error.set(Some(e.to_string()));
+            }
+        });
+    };
+    let link = move |link: treasury_ipc::Link, label: &'static str| {
+        view! {
+            <button class="btn small about-link" title=link.url() on:click=move |_| open(link)>{label}</button>
+        }
+    };
+    view! {
+        <div class="backdrop">
+            <div class="dialog about" role="dialog" aria-modal="true" aria-labelledby="ab-title"
+                on:keydown=move |ev| if ev.key() == "Escape" { close() }>
+                <header id="ab-title">"About Treasury"</header>
+                <div class="body">
+                    <div class="about-head">
+                        <img src="icon.svg" alt="" />
+                        <div>
+                            <div class="about-name">"Treasury "<span class="version">{move || {
+                                state.facts.get().map(|f| f.version).unwrap_or_default()
+                            }}</span></div>
+                            <p class="detail">"An open-source database client for PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey."</p>
+                        </div>
+                    </div>
+                    <dl class="about-rows">
+                        <dt>"Author"</dt>
+                        <dd><span>"Sepehr Mohseni"</span>{link(treasury_ipc::Link::Author, "sepehrmohseni.com")}</dd>
+                        <dt>"License"</dt>
+                        <dd><span>"MIT or Apache-2.0, at your choice. Free to use, change and share."</span></dd>
+                        <dt>"Source"</dt>
+                        <dd><span class="url">"github.com/sepehrmohseni/treasury"</span>{link(treasury_ipc::Link::Source, "Open")}</dd>
+                        <dt>"Downloads"</dt>
+                        <dd><span>"Installers for Linux, macOS and Windows."</span>{link(treasury_ipc::Link::Site, "Project page")}{link(treasury_ipc::Link::Releases, "Releases")}</dd>
+                        <dt>"Problems"</dt>
+                        <dd><span>"Report a problem or ask for a feature as a GitHub issue."</span>{link(treasury_ipc::Link::Issues, "Issues")}</dd>
+                    </dl>
+                    <p class="detail copyright">"Copyright (c) 2026 Sepehr Mohseni."</p>
+                </div>
+                {move || error.get().map(|e| view! { <div class="note danger dialog-alert" role="alert">{e}</div> })}
+                <footer>
+                    <button class="btn primary" on:click=move |_| close()>"Close"</button>
                 </footer>
             </div>
         </div>

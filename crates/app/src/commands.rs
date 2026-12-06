@@ -12,7 +12,7 @@ use treasury_core::schema::{ChildPage, ChildQuery, ObjectDetails, ObjectPath};
 use treasury_core::{Error, Result};
 use treasury_ipc::{
     AppFacts, CatalogView, ColumnView, ConnectionView, CopyFormat, CopyView, EditInfo,
-    ExportFormat, ExportView, HistoryView, ImportItem, ImportPreview, LiveView, NAME_LIMIT,
+    ExportFormat, ExportView, HistoryView, ImportItem, ImportPreview, Link, LiveView, NAME_LIMIT,
     Prepared, RowEdits, RunOutcome, SavedQueryView, SecretInput, Setting, TabView, UpdateView,
     WindowView, folder_path,
 };
@@ -415,6 +415,15 @@ pub fn set_setting(
         .store()
         .set_setting(key.key(), &value)
         .map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Opens `link` in the default browser.
+#[tauri::command]
+pub fn open_link(app: tauri::AppHandle, link: Link) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(link.url(), None::<&str>)
+        .map_err(|e| Error::internal(format!("The browser could not be opened: {e}.")))
 }
 
 /// The latest 200 statements run on connection `id`, newest first, or those matching `search`

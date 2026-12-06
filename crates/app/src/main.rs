@@ -153,6 +153,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
@@ -186,6 +187,7 @@ fn main() {
             commands::lock_writes,
             commands::setting,
             commands::set_setting,
+            commands::open_link,
             commands::history,
             commands::purge_history,
             commands::tabs,

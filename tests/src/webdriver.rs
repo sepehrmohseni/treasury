@@ -261,7 +261,18 @@ impl Session {
     /// Clicks `e`.
     pub fn click(&self, e: &Element) {
         let reply = self.post(&format!("/element/{}/click", e.0), &json!({}));
-        assert!(reply["value"].is_null(), "click failed: {reply}");
+        if !reply["value"].is_null() {
+            // Name the element that was clicked and the one on top of it, so a failure says
+            // what was in the way.
+            let what = self.script_on(
+                e,
+                "const r = arguments[0].getBoundingClientRect();\
+                 const name = n => n ? n.tagName.toLowerCase() + (n.className ? '.' + String(n.className).split(' ').join('.') : '') + ' \"' + (n.innerText || '').slice(0, 40) + '\"' : 'nothing';\
+                 const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);\
+                 return name(arguments[0]) + ' at ' + Math.round(r.x) + ',' + Math.round(r.y) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ', under ' + name(top);",
+            );
+            panic!("click failed: {reply}; {what}");
+        }
     }
 
     /// Clicks the first match of `css`, waiting up to 10 s for it.

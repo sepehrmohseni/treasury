@@ -2,6 +2,7 @@
 name = "treasury-driver-postgres"
 description = "PostgreSQL driver"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

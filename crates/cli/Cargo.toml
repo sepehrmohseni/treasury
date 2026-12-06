@@ -2,6 +2,7 @@
 name = "treasury-cli"
 description = "The treasury command-line tool: query and export, classify statements, parse connection strings, import"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

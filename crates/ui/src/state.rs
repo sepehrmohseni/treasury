@@ -36,6 +36,8 @@ pub enum Dialog {
     HostKey(HostKeyQuestion),
     /// Theme, row limit, history, tips and the walkthrough.
     Settings,
+    /// The version, the license, the author and the project's pages.
+    About,
     /// The statements pending grid edits become, before they are saved.
     ReviewEdits {
         result: u64,

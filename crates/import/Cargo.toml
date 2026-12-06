@@ -2,6 +2,7 @@
 name = "treasury-import"
 description = "Importing saved connections from other database clients"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

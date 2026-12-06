@@ -2,6 +2,7 @@
 name = "treasury-tests"
 description = "Cross-crate integration tests and the driver conformance suite"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -2,6 +2,7 @@
 name = "xtask"
 description = "Build, check and release tasks for the Treasury workspace"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

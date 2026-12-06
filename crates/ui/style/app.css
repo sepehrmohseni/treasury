@@ -348,6 +348,18 @@ input[type=checkbox] { accent-color: var(--green); }
 .import-list label { display: grid; grid-template-columns: 22px 1fr auto; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--rule); }
 .import-list .sub { color: var(--faint); font-size: 12px; }
 .update-check { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dialog footer .about { margin-inline-end: auto; }
+.about-head { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; }
+.about-head img { width: 44px; height: 44px; }
+.about-name { font-size: 16px; font-weight: 600; }
+.about-name .version { font: 500 12.5px var(--mono); color: var(--muted); }
+.about-rows { display: grid; grid-template-columns: 90px 1fr; gap: 8px 12px; margin: 0; align-items: baseline; }
+.about-rows dt { color: var(--muted); }
+.about-rows dd { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.about-rows dd > span { flex: 1 1 14em; min-width: 0; }
+.about-rows .url { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.about-rows .about-link { flex: none; }
+.dialog .body .copyright { color: var(--faint); }
 .update-check .found { color: var(--green-ink); font-weight: 600; }
 .update-check .failed { color: var(--red); }
 .fingerprint { font-family: var(--mono); word-break: break-all; padding: 8px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px; }
