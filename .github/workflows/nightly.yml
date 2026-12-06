@@ -38,7 +38,7 @@ jobs:
         run: |
           for image in "postgres:$TREASURY_POSTGRES_TAG" "mysql:$TREASURY_MYSQL_TAG" \
             "mariadb:$TREASURY_MARIADB_TAG" "mongo:$TREASURY_MONGO_TAG" \
-            mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04; do
+            mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04; do
             docker pull -q "$image" &
           done
           wait

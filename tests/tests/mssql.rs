@@ -39,7 +39,7 @@ mod docker {
     impl Ms {
         async fn start() -> Self {
             let tag = std::env::var("TREASURY_MSSQL_TAG")
-                .unwrap_or_else(|_| "2022-CU28-ubuntu-22.04".into());
+                .unwrap_or_else(|_| "2022-CU27-GDR2-ubuntu-22.04".into());
             let container = with_startup(
                 GenericImage::new("mcr.microsoft.com/mssql/server", &tag)
                     .with_exposed_port(1433.tcp())
