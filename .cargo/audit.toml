@@ -1,0 +1,4 @@
+# cargo-audit reads this file from the workspace root. Keep it in step with [advisories] in
+# deny.toml, which gives the reason for each entry.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]

@@ -20,7 +20,15 @@ all-features = true
 feature-depth = 1
 
 [advisories]
-ignore = []
+ignore = [
+  # The flaw is in curve25519-dalek's AVX-512 backend. mysql_common 0.37 (through mysql_async
+  # 0.37.1, the newest) requires curve25519-dalek ^4.1.3 for MariaDB's ed25519 sign-in, and 4.x
+  # has no fixed release. In 4.x that backend is compiled only by a nightly compiler; Treasury
+  # builds on the stable toolchain pinned in rust-toolchain.toml, so the affected code is never
+  # built. The other copy, for SSH, is 5.1.0, which is fixed. Remove this entry when
+  # mysql_common moves to curve25519-dalek 5. Keep it in step with .cargo/audit.toml.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only; curve25519-dalek 4.x builds it only on nightly, and Treasury builds on stable" },
+]
 
 [licenses]
 # Permissive licenses compatible with distributing Treasury under MIT OR Apache-2.0.
