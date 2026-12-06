@@ -23,7 +23,8 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
   jump host), client certificates and a custom CA are set in the connection form.
 - Browse every connection in one navigator tree: expand a connection to open it and see its
   databases, schemas, tables, views, functions and indexes, or its Redis keys grouped by `:`.
-  Several connections can be open at once; right-click any node for what it can do.
+  Several connections can be open at once; right-click any node for what it can do: generate
+  a table's SELECT, INSERT, UPDATE or DELETE from its columns, or export all its rows.
 - Double-click a table, view or collection to open its editor: its columns, indexes, foreign
   keys, DDL and size, and its rows in an editable grid. Filter the rows with a SQL condition (a
   query document for MongoDB) and click column headers to sort them; both run on the server.
@@ -32,16 +33,29 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
   queries in folders. Search the history of what ran on each connection.
 - Write statements in an editor that highlights them and suggests names; run the one under the
   cursor with Ctrl+Enter, or all of them in turn with Shift+Ctrl+Enter. Plain SELECTs get a
-  1,000-row limit unless you turn it off. Ctrl+K finds connections, tables, saved queries and
-  actions.
+  1,000-row limit unless you turn it off. Ctrl+/ comments lines out and back in, Tab and
+  Shift+Tab indent them, and Enter keeps the indentation. Ctrl+K finds connections, tables,
+  saved queries and actions; F1 lists the keyboard shortcuts.
+- See how the server runs a statement: Explain (Shift+Ctrl+E) shows its plan as a tree with the
+  cost of each step. Measure runs it and times each step; only a statement that reads is ever
+  run for this, and on a read-only session.
+- Open a server overview from a connection's menu: its version, uptime, connections, size and
+  cache hit rate, and on request the largest tables, unused indexes, sessions that run long or
+  wait on locks, and replicas. A figure your account cannot read says which grant it needs.
 - Read results in a grid that only fetches the rows in view, so large results stay fast; copy a
-  selection as TSV, CSV, JSON, Markdown or INSERT statements. The row panel (F7) shows the
-  selected row beside the grid, one field per line.
+  selection as TSV, CSV, JSON, Markdown or INSERT statements. Select cells to see their count,
+  sum, average, smallest and largest under the grid, added exactly. The row panel (F7) shows the
+  selected row beside the grid, one field per line, and Shift+Enter opens a value in full, with
+  JSON indented.
+- Draw a result as a bar or line chart, with up to three columns of numbers, and save it as an
+  SVG image. The grid stays a click away.
 - Edit, add and delete the rows of a result that comes from one table, edit the documents a
   MongoDB find returned, and edit what a Redis key holds (hash fields, set and sorted set
   members, list entries, a string's value) and when it expires. Changes collect in the grid, and
   nothing is saved until you have read the statements they become; they are saved together.
-- Export a result to CSV, JSON, NDJSON or Parquet. Export streams to the file.
+- Export a result, or every row of a table from the navigator, to CSV, Excel, JSON, NDJSON or
+  Parquet. Export streams to the file. In Excel, numbers, dates and true or false stay typed,
+  and a value a spreadsheet would round is written as text.
 
 The app is a [Tauri](https://tauri.app) window around the Rust core; its interface is written in
 Rust too ([ADR 0011](docs/decisions/0011-ui-in-rust-with-leptos.md)).

@@ -1,10 +1,11 @@
 # Roadmap
 
-Treasury 0.1.4 is a database client for everyday work on PostgreSQL, MySQL, MariaDB, SQL Server,
-MongoDB, Redis and Valkey: connect, browse, query in tabs, read results, edit rows and export them,
-with the guardrails around every statement. The [README](../README.md) lists what it does.
-Everything below comes after it, roughly in this order. Nothing here is promised for a date; each
-item ships when it is finished and tested, and the list changes as people ask for things.
+Treasury 0.2.0 is a database client for everyday work on PostgreSQL, MySQL, MariaDB, SQL Server,
+MongoDB, Redis and Valkey: connect, browse, query in tabs, read and chart results, edit rows,
+export them, and see how the server runs a statement, with the guardrails around every
+statement. The [README](../README.md) lists what it does. Everything below comes after it,
+roughly in this order. Nothing here is promised for a date; each item ships when it is finished
+and tested, and the list changes as people ask for things.
 
 Ideas and requests are welcome as [issues](https://github.com/sepehrmohseni/treasury/issues).
 
@@ -12,7 +13,13 @@ Ideas and requests are welcome as [issues](https://github.com/sepehrmohseni/trea
 
 - Density and font size in Settings.
 - Sort and filter for the result of any query, not only a table's data.
-- Editing a row in the row panel, and a viewer for JSON, XML and binary values.
+- Editing a row in the row panel, and a viewer for XML and binary values.
+- Importing rows from CSV and Excel files into a table, with a preview, and the statements it
+  becomes to read before anything is written.
+- A diagram of a schema's tables and the foreign keys between them.
+- Comparing the schema, or the rows of a table, on two connections, with the statements that
+  make one like the other to read and run.
+- Charts grouped by a column, and stacked bars and areas.
 
 ## More engines
 
@@ -38,9 +45,6 @@ no Treasury server.
 
 ## Understanding a database
 
-- Execution plans as a tree, from EXPLAIN on each engine.
-- An overview per connection: table sizes, index use, active and blocking sessions, slow
-  queries. A metric your account cannot read says which grant it needs.
 - Schema review: tables without a primary key, foreign keys without an index, duplicate
   indexes, each with the fix as SQL you can open in the editor.
 
