@@ -3,6 +3,17 @@
 Notable changes to Treasury, grouped as Added, Changed and Fixed. Versions follow Semantic
 Versioning.
 
+## 0.2.0 (2026-12-06)
+
+### Added
+
+- An About dialog, and Sepehr Mohseni named as author
+- ui: Plans, a server overview, charts, Excel export and editing keys
+
+### Fixed
+
+- deps: Curve25519-dalek 5.1.0 for RUSTSEC-2026-0620
+
 ## 0.1.4 (2026-11-28)
 
 ### Added
