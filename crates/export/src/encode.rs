@@ -82,7 +82,7 @@ pub fn write_prologue(format: &Format, columns: &[Column], out: &mut dyn Write) 
             let rule = format!("|{}\n", " --- |".repeat(columns.len().max(1)));
             write(out, format!("{head}{rule}").as_bytes())
         }
-        Format::Ndjson | Format::SqlInsert { .. } | Format::Parquet => Ok(()),
+        Format::Ndjson | Format::SqlInsert { .. } | Format::Parquet | Format::Xlsx => Ok(()),
     }
 }
 
@@ -131,7 +131,9 @@ pub fn write_row(
             stmt.push('\n');
             write(out, stmt.as_bytes())
         }
-        Format::Parquet => Err(Error::internal("Parquet rows go through the Parquet sink")),
+        Format::Parquet | Format::Xlsx => {
+            Err(Error::internal("binary formats have their own sinks"))
+        }
     }
 }
 

@@ -9,6 +9,7 @@ use crate::home::set_setting;
 use crate::ipc;
 use crate::state::{Approved, Dialog, ui};
 use crate::tabs;
+use crate::textedit;
 use leptos::prelude::*;
 use treasury_core::analyze::{Analyzer, StatementClass};
 use treasury_core::config::{ConnectionConfig, ConnectionId, Engine, Environment};
@@ -150,30 +151,36 @@ pub fn browse_statement(config: &ConnectionConfig, node: &ObjectNode) -> Option<
     ) {
         return None;
     }
+    if config.engine == Engine::MongoDb {
+        // The command name comes first, so the text is written out rather than serialized.
+        let name = node.path.0.last()?.name.as_str();
+        let database = node.path.find(ObjectKind::Database);
+        let db = database.or(config.database.as_deref()).unwrap_or("test");
+        return Some(mongo_find(name, db, "{}", &[]));
+    }
+    Some(format!("SELECT * FROM {}", sql_table(config, node)?))
+}
+
+/// The name a SQL statement uses for table or view `node`, quoted and qualified as far as it
+/// must be; `None` for engines without SQL.
+pub fn sql_table(config: &ConnectionConfig, node: &ObjectNode) -> Option<String> {
     let name = node.path.0.last()?.name.as_str();
     let database = node.path.find(ObjectKind::Database);
     let schema = node.path.find(ObjectKind::Schema);
-    let d = dialect_of(config.engine);
-    Some(match (config.engine, d) {
-        // The command name comes first, so the text is written out rather than serialized.
-        (Engine::MongoDb, _) => {
-            let db = database.or(config.database.as_deref()).unwrap_or("test");
-            mongo_find(name, db, "{}", &[])
-        }
-        (Engine::MySql | Engine::MariaDb, Some(d)) => {
-            format!("SELECT * FROM {}", render::table(d, database, name))
-        }
+    let d = dialect_of(config.engine)?;
+    Some(match config.engine {
+        Engine::MongoDb | Engine::Redis | Engine::Valkey => return None,
+        Engine::MySql | Engine::MariaDb => render::table(d, database, name),
         // A table in another database needs its database named; the grid cannot edit those.
-        (Engine::SqlServer, Some(d)) => match database {
+        Engine::SqlServer => match database {
             Some(db) if Some(db) != config.database.as_deref() => format!(
-                "SELECT * FROM {}.{}",
+                "{}.{}",
                 render::ident(d, db),
                 render::table(d, Some(schema.unwrap_or("dbo")), name)
             ),
-            _ => format!("SELECT * FROM {}", render::table(d, schema, name)),
+            _ => render::table(d, schema, name),
         },
-        (_, Some(d)) => format!("SELECT * FROM {}", render::table(d, schema, name)),
-        (_, None) => return None,
+        _ => render::table(d, schema, name),
     })
 }
 
@@ -291,6 +298,12 @@ pub fn statement_at(lang: Lang, text: &str, start: usize, end: usize) -> String 
 }
 
 /// Character offset (what the DOM reports) to byte offset.
+/// Whether `ev` is the Tab key, with or without Shift. With Shift, GTK reports the key as
+/// `ISO_Left_Tab`, which WebKitGTK may not name "Tab"; its code and key code still say Tab.
+fn is_tab(ev: &web_sys::KeyboardEvent) -> bool {
+    ev.key() == "Tab" || ev.code() == "Tab" || ev.key_code() == 9
+}
+
 fn byte_offset(text: &str, chars: u32) -> usize {
     text.char_indices()
         .nth(chars as usize)
@@ -541,6 +554,7 @@ pub async fn run(
         Slot::Append => r.push(rid),
         Slot::Replace => *r = vec![rid],
     });
+    out.plan_shown.set(false);
     let ddl = class == StatementClass::Ddl;
     if slot != Slot::Append {
         if ddl {
@@ -590,7 +604,7 @@ fn formatted(lang: Lang, text: &str) -> Option<String> {
 
 /// `text` as indented JSON with every key where it was (a command's name must come first), or
 /// `None` if it is not one JSON value.
-fn reindent_json(text: &str) -> Option<String> {
+pub fn reindent_json(text: &str) -> Option<String> {
     let original: serde_json::Value = serde_json::from_str(text).ok()?;
     let chars: Vec<char> = text.trim().chars().collect();
     let mut out = String::new();
@@ -679,6 +693,8 @@ struct Popup {
 thread_local! {
     /// A suggestion is being written into the editor, so its input event opens no new list.
     static ACCEPTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Escape was the last key pressed in the editor, so Tab moves the focus on.
+    static TAB_LEAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Where the caret is in the editor, in pixels: the probe, laid out like the editor's text,
@@ -877,6 +893,30 @@ pub fn Workspace() -> impl IntoView {
         }
     };
 
+    // The plan of the statement under the cursor, in a tab beside the results.
+    let explain_current = move || {
+        let (Some(id), Some(el)) = (state.current(), area.get_untracked()) else {
+            return;
+        };
+        if !live().is_some_and(|l| l.capabilities.explain.is_some()) {
+            state
+                .notice
+                .set(Some("This connection cannot show query plans.".into()));
+            return;
+        }
+        let value = el.value();
+        let s = el.selection_start().ok().flatten().unwrap_or(0);
+        let e = el.selection_end().ok().flatten().unwrap_or(s);
+        let statement = statement_at(
+            lang(),
+            &value,
+            byte_offset(&value, s),
+            byte_offset(&value, e),
+        );
+        state.notice.set(None);
+        crate::plan::explain(&id, statement, false);
+    };
+
     // Runs every statement of the tab, or of the selection, one after another.
     let run_everything = move || {
         let (Some(id), Some(el)) = (state.current(), area.get_untracked()) else {
@@ -932,6 +972,44 @@ pub fn Workspace() -> impl IntoView {
                     .into(),
             )),
         }
+    };
+
+    // An editing key: one replacement of the text, worked out from the text and the selection,
+    // made the way typing would, so Ctrl+Z takes it back.
+    let edit_lines = move |f: fn(&str, usize, usize) -> Option<textedit::TextEdit>| {
+        let (Some(id), Some(el)) = (state.current_untracked(), area.get_untracked()) else {
+            return;
+        };
+        let value = el.value();
+        let s = el.selection_start().ok().flatten().unwrap_or(0);
+        let e = el.selection_end().ok().flatten().unwrap_or(s);
+        let (s, e) = (textedit::byte_at(&value, s), textedit::byte_at(&value, e));
+        let Some(edit) = f(&value, s, e) else {
+            return;
+        };
+        let after = format!(
+            "{}{}{}",
+            &value[..edit.from],
+            edit.insert,
+            &value[edit.to..]
+        );
+        ACCEPTING.with(|a| a.set(true));
+        let done = replace_in_editor(
+            &el,
+            textedit::units_at(&value, edit.from),
+            textedit::units_at(&value, edit.to),
+            &edit.insert,
+        );
+        ACCEPTING.with(|a| a.set(false));
+        if !done || el.value() != after {
+            el.set_value(&after);
+            tabs::set_text(&id, after.clone());
+        }
+        let _ = el.set_selection_range(
+            textedit::units_at(&after, edit.select.0),
+            textedit::units_at(&after, edit.select.1),
+        );
+        tabs::set_cursor(&id, caret(&el));
     };
 
     // The caret moved: remember it for when the tab is shown again.
@@ -1000,6 +1078,7 @@ pub fn Workspace() -> impl IntoView {
         request_animation_frame(move || match command {
             crate::state::EditorCommand::RunAll => run_everything(),
             crate::state::EditorCommand::Format => format_text(),
+            crate::state::EditorCommand::Explain => explain_current(),
         });
     });
 
@@ -1071,6 +1150,13 @@ pub fn Workspace() -> impl IntoView {
                         disabled=move || current().is_none() title="Ctrl+S">"Save query"</button>
                     <button class="btn small" on:click=cancel
                         disabled=move || output().is_none_or(|o| o.results.with(Vec::is_empty))>"Cancel"</button>
+                    <button class="btn small explain" hidden=move || object_mode.get() on:click=move |_| explain_current()
+                        disabled=move || !live().is_some_and(|l| l.capabilities.explain.is_some())
+                        title=move || match live() {
+                            None => "Connect first",
+                            Some(l) if l.capabilities.explain.is_none() => "This connection cannot show query plans",
+                            Some(_) => "How the server runs the statement under the cursor (Shift+Ctrl+E)",
+                        }>"Explain"</button>
                     <button class="btn small run-all" hidden=move || object_mode.get() on:click=move |_| run_everything()
                         disabled=move || live().is_none()
                         title=move || if live().is_some() { "Shift+Ctrl+Enter" } else { "Connect first" }>"Run all"</button>
@@ -1154,11 +1240,15 @@ pub fn Workspace() -> impl IntoView {
                                     });
                                     return;
                                 }
-                                "Enter" | "Tab" => {
+                                "Enter" | "Tab" if !ev.shift_key() => {
                                     ev.prevent_default();
                                     accept(p.selected);
                                     return;
                                 }
+                                // Shift+Tab outdents and Shift+Enter breaks the line, as without
+                                // the list.
+                                "Enter" | "Tab" => close_completion(),
+                                _ if is_tab(&ev) => close_completion(),
                                 "Escape" => {
                                     ev.prevent_default();
                                     close_completion();
@@ -1166,6 +1256,37 @@ pub fn Workspace() -> impl IntoView {
                                 }
                                 _ => {}
                             }
+                        }
+                        // Escape, then Tab, leaves the editor, as Tab alone indents.
+                        let key = ev.key();
+                        let tab_leaves = if matches!(key.as_str(), "Shift" | "Control" | "Alt" | "Meta") {
+                            TAB_LEAVES.with(std::cell::Cell::get)
+                        } else {
+                            TAB_LEAVES.with(|t| t.replace(key == "Escape"))
+                        };
+                        let plain = !ctrl && !ev.alt_key();
+                        if ctrl && !ev.alt_key() && (ev.key() == "/" || ev.code() == "Slash") {
+                            ev.prevent_default();
+                            match lang() {
+                                Lang::Sql(_) => edit_lines(|t, s, e| textedit::toggle_comment(t, s, e, "--")),
+                                Lang::Lines => edit_lines(|t, s, e| textedit::toggle_comment(t, s, e, "#")),
+                                Lang::Json => state.notice.set(Some("MongoDB commands are JSON, which has no comments.".into())),
+                            }
+                            return;
+                        }
+                        if plain && is_tab(&ev) && !tab_leaves {
+                            ev.prevent_default();
+                            if ev.shift_key() {
+                                edit_lines(textedit::outdent);
+                            } else {
+                                edit_lines(|t, s, e| Some(textedit::indent(t, s, e)));
+                            }
+                            return;
+                        }
+                        if plain && !ev.shift_key() && ev.key() == "Enter" && !ev.is_composing() {
+                            ev.prevent_default();
+                            edit_lines(|t, s, e| Some(textedit::newline(t, s, e)));
+                            return;
                         }
                         if ctrl && ev.key() == " " {
                             // Ctrl+Space asks for suggestions without typing.
@@ -1178,6 +1299,9 @@ pub fn Workspace() -> impl IntoView {
                         } else if ctrl && ev.key() == "Enter" {
                             ev.prevent_default();
                             run_current();
+                        } else if ctrl && ev.shift_key() && ev.key().eq_ignore_ascii_case("e") {
+                            ev.prevent_default();
+                            explain_current();
                         } else if ctrl && ev.key().eq_ignore_ascii_case("s") {
                             ev.prevent_default();
                             tabs::save_current();

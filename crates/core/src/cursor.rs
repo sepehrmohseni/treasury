@@ -16,6 +16,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// How many notices one execution keeps; beyond this they are counted, not stored.
 const MAX_NOTICES: usize = 1_000;
+/// The most events [`Execution::settle`] reads.
+const SETTLE_EVENTS: usize = 16;
 
 /// Settings for one execution.
 #[derive(Clone, Copy, Debug)]
@@ -152,6 +154,7 @@ impl Execution {
             dropped_notices: s.dropped_notices,
             finished: s.finished,
             error: s.error.clone(),
+            elapsed_ms: None,
         }
     }
 
@@ -203,6 +206,20 @@ impl Execution {
     pub async fn read_to_end(&self) -> Result<()> {
         while self.pull_one().await? {}
         self.result_of_stream()
+    }
+
+    /// Reads on from the end of a result set that has been read in full, until the next set
+    /// starts or the statement ends, so a statement that has sent everything is seen to have
+    /// finished without anyone asking for more rows. It reads only what comes between sets
+    /// (their ends, notices, the end of the stream), never the rows of another set, and at most
+    /// a few events.
+    pub async fn settle(&self) {
+        for _ in 0..SETTLE_EVENTS {
+            // A failure ends up in the status.
+            if !matches!(self.pull(true).await, Ok(true)) {
+                return;
+            }
+        }
     }
 
     /// Up to `count` rows of result set `set` starting at row `start`, fetching from the server
@@ -361,7 +378,20 @@ impl Execution {
 
     /// Reads one event. Returns false when the stream is over.
     async fn pull_one(&self) -> Result<bool> {
+        self.pull(false).await
+    }
+
+    /// Reads one event, as [`Self::pull_one`]. With `between_sets`, only while the last set has
+    /// ended and the statement has not, decided once the stream is held: another reader may
+    /// have read on while this one waited for it, and then the next set has begun.
+    async fn pull(&self, between_sets: bool) -> Result<bool> {
         let mut guard = self.stream.lock().await;
+        if between_sets {
+            let s = self.lock();
+            if s.finished || !s.sets.last().is_some_and(|st| st.ended) {
+                return Ok(false);
+            }
+        }
         let Some(stream) = guard.as_mut() else {
             return Ok(false);
         };
@@ -486,7 +516,11 @@ impl Execution {
     fn finish(&self, error: Option<Error>) {
         let mut s = self.lock();
         s.finished = true;
-        s.last_event = Some(Instant::now());
+        // The end of the stream can be noticed a while after the server's last message, when
+        // someone reads on; the statement took until that message. A failure is one of its own.
+        if error.is_some() || s.last_event.is_none() {
+            s.last_event = Some(Instant::now());
+        }
         if let Some(last) = s.sets.last_mut() {
             last.ended = true;
         }
@@ -553,6 +587,86 @@ mod tests {
         let st = ex.status();
         assert!(st.finished || st.sets[0].complete);
         assert_eq!(st.sets[0].rows, 13);
+    }
+
+    #[tokio::test]
+    async fn a_statement_that_sent_everything_settles_as_finished() {
+        let (_d, store) = store();
+        let events = vec![
+            Ok(ExecEvent::ResultStart(vec![col("n")])),
+            Ok(rows(0, 1)),
+            Ok(ExecEvent::ResultEnd {
+                affected: None,
+                truncated: false,
+            }),
+            Ok(ExecEvent::Notice(crate::exec::Notice {
+                level: crate::exec::NoticeLevel::Info,
+                message: "done".into(),
+                code: None,
+            })),
+        ];
+        let ex = Execution::new(Box::pin(stream::iter(events)), store, opts(5));
+        ex.window(0, 0, 100).await.unwrap();
+        // The set is complete, but nothing has read past it yet.
+        assert!(!ex.status().finished);
+        ex.settle().await;
+        let st = ex.status();
+        assert!(st.finished);
+        assert_eq!(st.notices.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn settling_never_reads_the_rows_of_the_next_set() {
+        let (_d, store) = store();
+        let events = vec![
+            Ok(ExecEvent::ResultStart(vec![col("a")])),
+            Ok(rows(0, 1)),
+            Ok(ExecEvent::ResultEnd {
+                affected: None,
+                truncated: false,
+            }),
+            Ok(ExecEvent::ResultStart(vec![col("b")])),
+            Ok(rows(0, 50)),
+        ];
+        let ex = Execution::new(Box::pin(stream::iter(events)), store, opts(5));
+        ex.window(0, 0, 100).await.unwrap();
+        ex.settle().await;
+        let st = ex.status();
+        assert!(!st.finished);
+        assert_eq!(st.sets.len(), 2);
+        assert_eq!(st.sets[1].rows, 0);
+        // Settling an execution still reading its set does nothing.
+        ex.settle().await;
+        assert_eq!(ex.status().sets[1].rows, 0);
+    }
+
+    #[tokio::test]
+    async fn settling_twice_at_once_still_stops_at_the_next_set() {
+        let (_d, store) = store();
+        let events = vec![
+            Ok(ExecEvent::ResultStart(vec![col("a")])),
+            Ok(rows(0, 1)),
+            Ok(ExecEvent::ResultEnd {
+                affected: None,
+                truncated: false,
+            }),
+            Ok(ExecEvent::ResultStart(vec![col("b")])),
+            Ok(rows(0, 50)),
+        ];
+        // Each event keeps the reader waiting once, so the second settle asks while the first
+        // is reading the start of the next set.
+        let slow = stream::iter(events)
+            .then(|e| async move {
+                tokio::task::yield_now().await;
+                e
+            })
+            .boxed();
+        let ex = Execution::new(slow, store, opts(5));
+        ex.window(0, 0, 100).await.unwrap();
+        tokio::join!(ex.settle(), ex.settle());
+        let st = ex.status();
+        assert_eq!(st.sets.len(), 2);
+        assert_eq!(st.sets[1].rows, 0);
     }
 
     #[tokio::test]

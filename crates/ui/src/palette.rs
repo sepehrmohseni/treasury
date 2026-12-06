@@ -65,9 +65,11 @@ pub enum Action {
     NewTab,
     RunAll,
     Format,
+    Explain,
     SaveQuery,
     Settings,
     About,
+    Shortcuts,
     AddConnection,
     Import,
     ShowConnections,
@@ -82,9 +84,11 @@ impl Action {
             Action::NewTab => "New tab",
             Action::RunAll => "Run all statements",
             Action::Format => "Format the statement",
+            Action::Explain => "Explain the statement: its plan",
             Action::SaveQuery => "Save the tab as a query",
             Action::Settings => "Settings",
             Action::About => "About Treasury",
+            Action::Shortcuts => "Keyboard shortcuts",
             Action::AddConnection => "Add a connection",
             Action::Import => "Import connections",
             Action::ShowConnections => "Show connections",
@@ -100,7 +104,7 @@ impl Action {
     fn needs_connection(self) -> bool {
         matches!(
             self,
-            Action::NewTab | Action::RunAll | Action::Format | Action::SaveQuery
+            Action::NewTab | Action::RunAll | Action::Format | Action::Explain | Action::SaveQuery
         )
     }
 }
@@ -109,9 +113,11 @@ const ACTIONS: &[Action] = &[
     Action::NewTab,
     Action::RunAll,
     Action::Format,
+    Action::Explain,
     Action::SaveQuery,
     Action::Settings,
     Action::About,
+    Action::Shortcuts,
     Action::AddConnection,
     Action::Import,
     Action::ShowConnections,
@@ -268,9 +274,11 @@ fn go(target: Target) {
             Action::NewTab => crate::tabs::new_tab(),
             Action::RunAll => state.command.set(Some(EditorCommand::RunAll)),
             Action::Format => state.command.set(Some(EditorCommand::Format)),
+            Action::Explain => state.command.set(Some(EditorCommand::Explain)),
             Action::SaveQuery => crate::tabs::save_current(),
             Action::Settings => state.dialog.set(Dialog::Settings),
             Action::About => state.dialog.set(Dialog::About),
+            Action::Shortcuts => state.dialog.set(Dialog::Shortcuts),
             Action::AddConnection => crate::sidebar::add_connection(),
             Action::Import => crate::sidebar::import_connections(),
             Action::ShowConnections => state.side_view.set(SideView::Connections),

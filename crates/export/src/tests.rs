@@ -261,6 +261,100 @@ async fn cancelling_leaves_no_file() {
 #[test]
 fn parquet_cannot_be_copied_as_text() {
     assert!(render_rows(&cols(), &[], &Format::Parquet).is_err());
+    assert!(render_rows(&cols(), &[], &Format::Xlsx).is_err());
+}
+
+/// The text of entry `name` of the zip archive at `path`, `None` when there is no such entry.
+pub(crate) fn zip_entry(path: &Path, name: &str) -> Option<String> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut entry = z.by_name(name).ok()?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+    Some(text)
+}
+
+/// Cell `at` (such as "B2") of a sheet's XML, from `<c` to `</c>`; empty when it is not there.
+pub(crate) fn xml_cell<'a>(sheet: &'a str, at: &str) -> &'a str {
+    let Some(start) = sheet.find(&format!("<c r=\"{at}\"")) else {
+        return "";
+    };
+    let rest = &sheet[start..];
+    let end = if rest[..rest.find('>').unwrap()].ends_with('/') {
+        rest.find('>').unwrap() + 1
+    } else {
+        rest.find("</c>").unwrap() + 4
+    };
+    &rest[..end]
+}
+
+#[test]
+fn excel_keeps_types_and_holds_the_header_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.xlsx");
+    let report = export_rows(&cols(), &[row(1), null_row(), row(3)], &path, &Format::Xlsx).unwrap();
+    assert_eq!(report.rows, 3);
+    assert!(report.bytes > 0);
+    let sheet = zip_entry(&path, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(
+        sheet.contains("ySplit=\"1\""),
+        "the header row is not frozen: {sheet}"
+    );
+    assert!(xml_cell(&sheet, "A1").contains("id"), "{sheet}");
+    // Numbers are numbers, values a spreadsheet would round are text.
+    assert!(xml_cell(&sheet, "A2").contains("<v>1</v>"), "{sheet}");
+    assert!(xml_cell(&sheet, "I2").contains("<v>0.5</v>"), "{sheet}");
+    let price = xml_cell(&sheet, "C2");
+    assert!(
+        price.contains("inlineStr") && price.contains("12345678901234567890.01"),
+        "{price}"
+    );
+    // Dates are Excel dates; text keeps its line breaks; lists are JSON.
+    assert!(xml_cell(&sheet, "E2").contains("<v>45351</v>"), "{sheet}");
+    assert!(xml_cell(&sheet, "B2").contains("second line"), "{sheet}");
+    assert!(xml_cell(&sheet, "G2").contains("null]"), "{sheet}");
+    let ok = xml_cell(&sheet, "H2");
+    assert!(ok.contains("t=\"b\"") && ok.contains("<v>0</v>"), "{ok}");
+    // NULL leaves the cell empty, and the row after it keeps its place.
+    assert_eq!(xml_cell(&sheet, "A3"), "", "{sheet}");
+    assert!(xml_cell(&sheet, "A4").contains("<v>3</v>"), "{sheet}");
+    // Nothing else is left in the folder.
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("out.xlsx")]);
+}
+
+#[test]
+fn excel_refuses_what_a_sheet_cannot_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = vec![Column::new("note", "text", ValueKind::Text)];
+    let long = Value::Text("x".repeat(32_768));
+    let err =
+        export_rows(&c, &[vec![long]], &dir.path().join("x.xlsx"), &Format::Xlsx).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert!(err.message.contains("note"), "{}", err.message);
+    let wide: Vec<Column> = (0..16_385)
+        .map(|i| Column::new(format!("c{i}"), "int4", ValueKind::Integer))
+        .collect();
+    let err = export_rows(&wide, &[], &dir.path().join("y.xlsx"), &Format::Xlsx).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "no partial file left"
+    );
+    // A cell holds exactly 32,767 characters.
+    let full = Value::Text("x".repeat(32_767));
+    export_rows(&c, &[vec![full]], &dir.path().join("z.xlsx"), &Format::Xlsx).unwrap();
+}
+
+#[test]
+fn excel_writes_a_sheet_for_a_result_without_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.xlsx");
+    let report = export_rows(&[], &[], &path, &Format::Xlsx).unwrap();
+    assert_eq!(report.rows, 0);
+    assert!(zip_entry(&path, "xl/worksheets/sheet1.xml").is_some());
 }
 
 #[test]
@@ -287,4 +381,27 @@ fn tsv_for_the_clipboard_has_no_header() {
     let first = header.trim_end().split(',').next().unwrap().to_owned();
     assert!(!text.starts_with(&first), "{text}");
     assert!(text.starts_with('1') && text.contains('\t'), "{text}");
+}
+
+#[test]
+fn a_chart_is_saved_only_as_an_svg_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>";
+    let path = dir.path().join("chart.SVG");
+    assert_eq!(save_svg(&path, svg).unwrap(), svg.len() as u64);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), svg);
+    // Saving again replaces the file.
+    let wider = svg.replace("width=\"10\"", "width=\"20\"");
+    save_svg(&path, &wider).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), wider);
+    // Another kind of file, or text that is not an SVG document, is refused.
+    let err = save_svg(&dir.path().join("chart.html"), svg).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert!(save_svg(&dir.path().join("chart"), svg).is_err());
+    assert!(save_svg(&dir.path().join("x.svg"), "#!/bin/sh\n").is_err());
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("chart.SVG")]);
 }

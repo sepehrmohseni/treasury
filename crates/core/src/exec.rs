@@ -230,4 +230,8 @@ pub struct ExecutionStatus {
     pub finished: bool,
     /// The error that ended it, if one did.
     pub error: Option<Error>,
+    /// Milliseconds from its start until the server last sent something for it, as the
+    /// runtime measured it; `None` where nothing measured it.
+    #[serde(default)]
+    pub elapsed_ms: Option<u64>,
 }

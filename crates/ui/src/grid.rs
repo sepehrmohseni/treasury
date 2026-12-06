@@ -12,11 +12,11 @@ use crate::ipc;
 use crate::state::{Dialog, Output, ui};
 use leptos::prelude::*;
 use std::collections::HashMap;
-use treasury_core::exec::ExecutionStatus;
+use treasury_core::exec::{ExecutionStatus, SetStatus};
 use treasury_core::format::Cell;
 use treasury_ipc::{
     CellEdit, CopyFormat, CopyView, EditInfo, Expiry, ExportFormat, ExportView, RowEdits,
-    WindowView,
+    SelectionStats, WindowView,
 };
 use treasury_sql::narrow::Sort;
 use wasm_bindgen::JsCast;
@@ -155,6 +155,86 @@ fn changed(affected: Option<u64>) -> String {
         Some(n) => format!("{} rows changed", thousands(n)),
         None => "Done".into(),
     }
+}
+
+/// The footer's line for set `set` of a result: its rows, and how long the statement took once
+/// it has finished; `None` when there is nothing to say yet.
+fn foot_text(set: Option<&SetStatus>, finished: bool, elapsed_ms: Option<u64>) -> Option<String> {
+    let rows = set.filter(|s| !s.columns.is_empty()).map(|s| {
+        let shown = thousands(s.rows);
+        if s.limited {
+            format!("First {shown} rows (limited)")
+        } else if s.complete && s.rows == 1 {
+            "1 row".to_owned()
+        } else if s.complete {
+            format!("{shown} rows")
+        } else {
+            format!("{shown}+ rows, more as you scroll")
+        }
+    });
+    let took = elapsed_ms
+        .filter(|_| finished)
+        .map(|ms| crate::overview::duration_text(ms as f64));
+    match (rows, took) {
+        (Some(r), Some(t)) => Some(format!("{r} in {t}")),
+        (Some(r), None) => Some(r),
+        (None, Some(t)) => Some(format!("Took {t}")),
+        (None, None) => None,
+    }
+}
+
+/// The figures for a selection, short enough for the footer.
+fn stats_text(s: &SelectionStats) -> String {
+    let mut parts = vec![format!("{} cells", thousands(s.cells))];
+    if s.numbers > 0 {
+        let about = if s.approximate { "about " } else { "" };
+        let figures = [
+            ("sum", s.sum.as_deref(), about),
+            ("avg", s.average.as_deref(), about),
+            ("min", s.min.as_deref(), ""),
+            ("max", s.max.as_deref(), ""),
+        ];
+        for (name, value, about) in figures {
+            if let Some(v) = value {
+                parts.push(format!("{name} {about}{v}"));
+            }
+        }
+    } else {
+        parts.push(format!("{} distinct", thousands(s.distinct)));
+    }
+    if s.cut {
+        parts.push("of the first rows".to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// Every figure for a selection, one per line, for the footer's tooltip.
+fn stats_detail(s: &SelectionStats) -> String {
+    let mut lines = vec![
+        format!("Cells: {}", thousands(s.cells)),
+        format!("Not NULL: {}", thousands(s.values)),
+        format!("Distinct: {}", thousands(s.distinct)),
+        format!("Numbers: {}", thousands(s.numbers)),
+    ];
+    for (name, value) in [
+        ("Sum", &s.sum),
+        ("Average", &s.average),
+        ("Smallest", &s.min),
+        ("Largest", &s.max),
+    ] {
+        if let Some(v) = value {
+            lines.push(format!("{name}: {v}"));
+        }
+    }
+    if s.approximate {
+        lines.push(
+            "The sum and average are rounded: a floating-point number is among the values.".into(),
+        );
+    }
+    if s.cut {
+        lines.push("Only the first 100,000 rows of the selection were read.".into());
+    }
+    lines.join("\n")
 }
 
 /// The result tabs: each set of each result, as `(result index, set index, label)`. With
@@ -296,12 +376,82 @@ pub fn Results(
             .map(|(a, f)| rectangle(a, f))
     };
 
+    // The value viewer, for one cell in full.
+    let open_value = move |at: Option<(u64, usize)>| {
+        let (Some(rid), Some((row, column))) = (result.get_untracked(), at) else {
+            return;
+        };
+        let s = set.get_untracked();
+        let Some(col) = status.with_untracked(|st| {
+            st.as_ref()
+                .and_then(|st| st.sets.get(s))
+                .and_then(|set| set.columns.get(column).cloned())
+        }) else {
+            return;
+        };
+        state.dialog.set(Dialog::Value {
+            result: rid,
+            set: s,
+            row,
+            column,
+            name: col.name,
+            type_name: col.type_name,
+        });
+    };
+
+    // Figures for a selection of more than one cell, read from the app; a later selection's
+    // answer replaces an earlier one's, whichever arrives first.
+    let stats = RwSignal::new(None::<SelectionStats>);
+    let stats_seq = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        let area = selection();
+        let rid = result.get();
+        let s = set.get();
+        let seq = stats_seq.get_value() + 1;
+        stats_seq.set_value(seq);
+        stats.set(None);
+        let (Some(rid), Some(((r0, r1), (c0, c1)))) = (rid, area) else {
+            return;
+        };
+        if r0 == r1 && c0 == c1 {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            let reply = ipc::call::<_, SelectionStats>(
+                "selection_stats",
+                &serde_json::json!({
+                    "result": rid, "set": s, "start": r0, "end": r1 + 1,
+                    "columns": (c0..=c1).collect::<Vec<_>>(),
+                }),
+            )
+            .await;
+            if stats_seq.get_value() == seq
+                && let Ok(st) = reply
+            {
+                stats.set(Some(st));
+            }
+        });
+    });
+
     let refresh = move |rid: u64| {
         leptos::task::spawn_local(async move {
-            if let Ok(s) =
+            let mut status =
                 ipc::call::<_, ExecutionStatus>("status", &serde_json::json!({ "result": rid }))
-                    .await
+                    .await;
+            // Every set read in full but not finished: the server may have nothing more to
+            // send, which only reading on shows. Then the time it took and the history follow.
+            if let Ok(s) = &status
+                && !s.finished
+                && !s.sets.is_empty()
+                && s.sets.iter().all(|set| set.complete)
             {
+                status = ipc::call::<_, ExecutionStatus>(
+                    "settle",
+                    &serde_json::json!({ "result": rid }),
+                )
+                .await;
+            }
+            if let Ok(s) = status {
                 // A statement that has just finished is in the history now.
                 let was = statuses.with_untracked(|m| m.get(&rid).is_some_and(|o| o.finished));
                 let finished = s.finished;
@@ -618,14 +768,24 @@ pub fn Results(
                 {move || {
                     let tabs = results.with(|r| statuses.with(|m| tabs_of(r, m)));
                     tabs.into_iter().map(|(ri, si, label)| view! {
-                        <button role="tab" class:on=move || pick.get() == (ri, si)
-                            aria-selected=move || (pick.get() == (ri, si)).to_string()
-                            on:click=move |_| pick.set((ri, si))>{label}</button>
+                        <button role="tab" class:on=move || !out.plan_shown.get() && pick.get() == (ri, si)
+                            aria-selected=move || (!out.plan_shown.get() && pick.get() == (ri, si)).to_string()
+                            on:click=move |_| { out.plan_shown.set(false); pick.set((ri, si)); }>{label}</button>
                     }).collect_view()
                 }}
+                {move || out.plan.with(Option::is_some).then(|| view! {
+                    <button role="tab" class="plan-tab" class:on=move || out.plan_shown.get()
+                        aria-selected=move || out.plan_shown.get().to_string()
+                        on:click=move |_| out.plan_shown.set(true)>"Plan"</button>
+                })}
             </div>
-            <div class="result-body">
+            {move || out.plan_shown.get().then(|| view! { <crate::plan::PlanView out=out /> })}
+            <div class="result-body" hidden=move || out.plan_shown.get()>
+            {move || out.chart_shown.get().then(|| view! {
+                <crate::chart::ChartView result=result set=set status=status />
+            })}
             <div class="grid" node_ref=viewport on:scroll=on_scroll role="grid" tabindex="0"
+                hidden=move || out.chart_shown.get()
                 on:keydown=move |ev: web_sys::KeyboardEvent| {
                     let typing = editing.get_untracked().is_some() || editing_new.get_untracked().is_some();
                     if !typing && (ev.ctrl_key() || ev.meta_key()) && ev.key().eq_ignore_ascii_case("c") {
@@ -634,6 +794,9 @@ pub fn Results(
                     } else if ev.key() == "F7" {
                         ev.prevent_default();
                         toggle_panel();
+                    } else if !typing && ev.shift_key() && ev.key() == "Enter" {
+                        ev.prevent_default();
+                        open_value(selected.get_untracked());
                     }
                 }>
                 {move || {
@@ -819,6 +982,9 @@ pub fn Results(
                 <aside class="row-panel" aria-label="Selected row">
                     <div class="row-panel-bar">
                         <strong>{move || selected.get().map_or("Row".to_owned(), |(r, _)| format!("Row {}", thousands(r + 1)))}</strong>
+                        <button class="btn small row-panel-value" disabled=move || selected.get().is_none()
+                            title="The selected value in full (Shift+Enter)"
+                            on:click=move |_| open_value(selected.get_untracked())>"Open value"</button>
                         <button class="row-panel-close" aria-label="Close the row panel" title="Close (F7)"
                             on:click=move |_| toggle_panel()>"×"</button>
                     </div>
@@ -851,9 +1017,11 @@ pub fn Results(
                                             <span class="fname">{col.name.clone()}</span>
                                             <span class="type">{col.type_name.clone()}</span>
                                         </dt>
-                                        <dd class:null=null class:changed=changed.is_some()>
+                                        <dd class:null=null class:changed=changed.is_some()
+                                            title="Double-click for the value in full"
+                                            on:dblclick=move |_| open_value(Some((row, c)))>
                                             {if null { "NULL".to_owned() } else { text }}
-                                            {cut.then(|| view! { <span class="cut">"Cut short here. Copy as… gives the whole value."</span> })}
+                                            {cut.then(|| view! { <span class="cut">"Cut short here. Double-click for the whole value."</span> })}
                                         </dd>
                                     }
                                 }).collect_view()}
@@ -863,19 +1031,11 @@ pub fn Results(
                 </aside>
             })}
             </div>
-            <div class="result-foot">
-                {move || status.get().and_then(|st| st.sets.get(set.get()).cloned()).filter(|s| !s.columns.is_empty()).map(|s| {
-                    let shown = thousands(s.rows);
-                    let text = if s.limited {
-                        format!("First {shown} rows (limited)")
-                    } else if s.complete && s.rows == 1 {
-                        "1 row".to_owned()
-                    } else if s.complete {
-                        format!("{shown} rows")
-                    } else {
-                        format!("{shown}+ rows, more as you scroll")
-                    };
-                    view! { <span>{text}</span> }
+            <div class="result-foot" hidden=move || out.plan_shown.get()>
+                {move || status.get().and_then(|st| foot_text(st.sets.get(set.get()), st.finished, st.elapsed_ms))
+                    .map(|text| view! { <span class="rows-text">{text}</span> })}
+                {move || stats.get().map(|st| view! {
+                    <span class="sel-stats" title=stats_detail(&st)>{stats_text(&st)}</span>
                 })}
                 {move || info.get().map(|i| match (i.table, i.reason) {
                     (Some(t), _) => view! {
@@ -954,6 +1114,9 @@ pub fn Results(
                     })
                 }}
                 {move || status.get().and_then(|st| st.sets.get(set.get()).map(|s| !s.columns.is_empty())).unwrap_or(false).then(|| view! {
+                    <button class="btn small chart-toggle" aria-pressed=move || out.chart_shown.get().to_string()
+                        title="Draw the rows as bars or lines in place of the grid"
+                        on:click=move |_| out.chart_shown.update(|c| *c = !*c)>"Chart"</button>
                     <button class="btn small row-panel-toggle" aria-pressed=move || panel.get().to_string()
                         title="Show the selected row beside the grid, one field per line (F7)"
                         on:click=move |_| toggle_panel()>"Row panel"</button>
@@ -973,7 +1136,6 @@ pub fn Results(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use treasury_core::exec::SetStatus;
 
     fn cell(row: u64, column: usize, value: Option<&str>) -> CellEdit {
         CellEdit {
@@ -1027,6 +1189,7 @@ mod tests {
             dropped_notices: 0,
             finished,
             error: None,
+            elapsed_ms: None,
         }
     }
 
@@ -1101,5 +1264,64 @@ mod tests {
         };
         // Row 1's cell, and rows 3 and 4 (row 3's cell goes with it).
         assert_eq!(change_count(&e), 3);
+    }
+
+    #[test]
+    fn the_footer_says_how_long_a_finished_statement_took() {
+        let mut rows = set(2, None);
+        rows.rows = 1_200;
+        rows.complete = true;
+        assert_eq!(
+            foot_text(Some(&rows), true, Some(42)).as_deref(),
+            Some("1,200 rows in 42 ms")
+        );
+        assert_eq!(
+            foot_text(Some(&rows), true, None).as_deref(),
+            Some("1,200 rows")
+        );
+        rows.complete = false;
+        // Still being read: no time yet.
+        assert_eq!(
+            foot_text(Some(&rows), false, Some(42)).as_deref(),
+            Some("1,200+ rows, more as you scroll")
+        );
+        let changed = set(0, Some(3));
+        assert_eq!(
+            foot_text(Some(&changed), true, Some(1_500)).as_deref(),
+            Some("Took 1.5 s")
+        );
+        assert_eq!(foot_text(None, false, None), None);
+    }
+
+    #[test]
+    fn selection_figures_read_briefly() {
+        let s = SelectionStats {
+            cells: 4,
+            values: 3,
+            distinct: 3,
+            numbers: 3,
+            sum: Some("1,234.5".into()),
+            average: Some("411.5".into()),
+            min: Some("1".into()),
+            max: Some("1,000".into()),
+            approximate: true,
+            cut: false,
+        };
+        assert_eq!(
+            stats_text(&s),
+            "4 cells · sum about 1,234.5 · avg about 411.5 · min 1 · max 1,000"
+        );
+        assert!(stats_detail(&s).contains("rounded"));
+        let text = SelectionStats {
+            cells: 2,
+            values: 2,
+            distinct: 1,
+            cut: true,
+            ..SelectionStats::default()
+        };
+        assert_eq!(
+            stats_text(&text),
+            "2 cells · 1 distinct · of the first rows"
+        );
     }
 }

@@ -1,5 +1,5 @@
-//! Exports that stream from a result's cursor straight to a file: CSV, NDJSON, JSON, Parquet and
-//! SQL INSERT statements. Rows never pass through the UI and are never all in memory at once.
+//! Exports that stream from a result's cursor straight to a file: CSV, NDJSON, JSON, Parquet,
+//! Excel and SQL INSERT statements. Rows never pass through the UI and are never all in memory at once.
 //!
 //! The file is written under a temporary name in the destination folder and moved into place
 //! only when it is complete, so a cancelled or failed export (a full disk, say) leaves nothing
@@ -9,6 +9,7 @@
 
 mod encode;
 mod parquet_sink;
+mod xlsx_sink;
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ pub enum Format {
     Json,
     /// Apache Parquet.
     Parquet,
+    /// An Excel workbook (.xlsx).
+    Xlsx,
     /// A Markdown table, for pasting into notes and issues (copy only).
     Markdown,
     /// INSERT statements for `table` in `dialect`.
@@ -144,12 +147,50 @@ pub fn export_rows(
     finish(tmp, dest, u64::try_from(rows.len()).unwrap_or(u64::MAX))
 }
 
+/// The largest chart file written.
+const SVG_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Writes the chart `svg` to `dest`, which must name an .svg file, and returns its size. The
+/// text must be one SVG document, as the chart view draws it; a file already at `dest` is
+/// replaced only once the new one is complete.
+pub fn save_svg(dest: &Path, svg: &str) -> Result<u64> {
+    let named = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if !named {
+        return Err(Error::unsupported(
+            "A chart is saved as an SVG file. Choose a name that ends in .svg.",
+        ));
+    }
+    let t = svg.trim();
+    let document = t.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+        && t.ends_with("</svg>")
+        && svg.len() <= SVG_LIMIT;
+    if !document {
+        return Err(Error::internal("that is not a chart"));
+    }
+    let tmp = temp_in(dest)?;
+    let mut out = BufWriter::new(tmp);
+    out.write_all(svg.as_bytes()).map_err(|e| io_error(&e))?;
+    let tmp = out.into_inner().map_err(|e| io_error(e.error()))?;
+    finish(tmp, dest, 0).map(|r| r.bytes)
+}
+
 /// Renders rows to text in a text format, for the clipboard.
 pub fn render_rows(columns: &[Column], rows: &[Row], format: &Format) -> Result<String> {
-    if matches!(format, Format::Parquet) {
-        return Err(Error::unsupported(
-            "Parquet is a binary format and cannot be copied as text.",
-        ));
+    match format {
+        Format::Parquet => {
+            return Err(Error::unsupported(
+                "Parquet is a binary format and cannot be copied as text.",
+            ));
+        }
+        Format::Xlsx => {
+            return Err(Error::unsupported(
+                "Excel workbooks are files and cannot be copied as text.",
+            ));
+        }
+        _ => {}
     }
     let mut out = Vec::new();
     {
@@ -175,6 +216,7 @@ fn finish(tmp: tempfile::NamedTempFile, dest: &Path, rows: u64) -> Result<Report
 fn new_sink(format: &Format, tmp: tempfile::NamedTempFile) -> Result<Box<dyn Sink>> {
     match format {
         Format::Parquet => Ok(Box::new(parquet_sink::ParquetSink::new(tmp))),
+        Format::Xlsx => Ok(Box::new(xlsx_sink::XlsxSink::new(tmp)?)),
         other => Ok(Box::new(TextSink {
             format: other.clone(),
             out: Some(BufWriter::with_capacity(256 * 1024, tmp)),

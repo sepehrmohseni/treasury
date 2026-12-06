@@ -20,12 +20,15 @@ use treasury_core::analyze::{
 };
 use treasury_core::config::{ConnectionConfig, Endpoint, Engine, SecretSlot};
 use treasury_core::driver::{
-    Cancel, CancelMethod, Capabilities, ConnectContext, Driver, Edit, Execute, Introspect,
-    QueryLanguage, ReadOnlyEnforcement, ServerInfo, Session, SqlDialect,
+    Cancel, CancelMethod, Capabilities, ConnectContext, Driver, Edit, Execute, Explain,
+    ExplainSupport, Health, Introspect, QueryLanguage, ReadOnlyEnforcement, ServerInfo, Session,
+    SqlDialect,
 };
 use treasury_core::edit::{Changeset, TableRef};
 use treasury_core::error::ServerMessage;
 use treasury_core::exec::{Column, ExecEvent, ExecRequest, ExecStream, ValueKind};
+use treasury_core::health::{Metric, MetricSet, MetricStatus, MetricValue};
+use treasury_core::plan::{ExplainMode, Plan, PlanNode};
 use treasury_core::schema::{
     ChildPage, ChildQuery, ColumnInfo, ObjectDetails, ObjectKind, ObjectNode, ObjectPath,
 };
@@ -177,9 +180,9 @@ impl Session for MockSession {
             language: QueryLanguage::Sql(SqlDialect::Postgres),
             introspect: true,
             ddl: false,
-            explain: None,
+            explain: Some(ExplainSupport { analyze: true }),
             cancel: CancelMethod::Native,
-            health: false,
+            health: true,
             edit: true,
             transactions: false,
             read_only: ReadOnlyEnforcement::Server,
@@ -230,6 +233,86 @@ impl Session for MockSession {
 
     fn introspect(&self) -> Option<&dyn Introspect> {
         Some(self)
+    }
+
+    fn explain(&self) -> Option<&dyn Explain> {
+        Some(self)
+    }
+
+    fn health(&self) -> Option<&dyn Health> {
+        Some(self)
+    }
+}
+
+/// A plan of one scan of the statement's text, saying whether the session was read-only.
+#[async_trait]
+impl Explain for MockSession {
+    async fn explain(&self, statement: &str, mode: ExplainMode) -> Result<Plan> {
+        self.alive()?;
+        let read_only = self.read_only.load(Ordering::SeqCst);
+        let measured = mode == ExplainMode::Analyze;
+        Ok(Plan {
+            mode,
+            root: PlanNode {
+                operator: "Mock Scan".into(),
+                target: Some(statement.trim().to_owned()),
+                estimated_rows: Some(10.0),
+                actual_rows: measured.then_some(7.0),
+                cost: Some(1.5),
+                time_ms: measured.then_some(0.25),
+                properties: vec![(
+                    "Session".into(),
+                    if read_only { "read-only" } else { "read-write" }.into(),
+                )],
+                children: Vec::new(),
+            },
+            raw: format!("mock plan of {statement}"),
+        })
+    }
+}
+
+/// Two light figures, one of them out of reach, and the largest tables as the heavy one.
+#[async_trait]
+impl Health for MockSession {
+    async fn metrics(&self, set: MetricSet) -> Result<Vec<Metric>> {
+        self.alive()?;
+        let metric = |id: &str, label: &str, group: &str, status| Metric {
+            id: id.into(),
+            label: label.into(),
+            group: group.into(),
+            status,
+        };
+        Ok(match set {
+            MetricSet::Light => vec![
+                metric(
+                    "sessions",
+                    "Sessions",
+                    "Activity",
+                    MetricStatus::Ok {
+                        value: MetricValue::Count(3),
+                    },
+                ),
+                metric(
+                    "replication",
+                    "Replication",
+                    "Replication",
+                    MetricStatus::NeedsGrant {
+                        grant: "pg_monitor".into(),
+                    },
+                ),
+            ],
+            MetricSet::Heavy => vec![metric(
+                "largest_tables",
+                "Largest tables",
+                "Storage",
+                MetricStatus::Ok {
+                    value: MetricValue::Table {
+                        columns: vec!["Table".into(), "Size".into()],
+                        rows: vec![vec!["numbers".into(), "8 kB".into()]],
+                    },
+                },
+            )],
+        })
     }
 }
 

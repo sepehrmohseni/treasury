@@ -9,6 +9,7 @@ pub mod dialect;
 mod edit;
 pub mod format;
 mod functions;
+pub mod generate;
 pub mod highlight;
 mod limit;
 pub mod narrow;

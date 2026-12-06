@@ -57,8 +57,16 @@ pub fn App() -> impl IntoView {
     );
     state.reload_connections();
     crate::tabs::load();
-    // Ctrl+K (Cmd+K) opens the command palette from anywhere, and closes it again.
+    // Ctrl+K (Cmd+K) opens the command palette from anywhere, and closes it again; F1 shows
+    // the keyboard shortcuts.
     let _ = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "F1" {
+            ev.prevent_default();
+            if matches!(state.dialog.get_untracked(), Dialog::None | Dialog::Palette) {
+                state.dialog.set(Dialog::Shortcuts);
+            }
+            return;
+        }
         if (ev.ctrl_key() || ev.meta_key()) && ev.key().eq_ignore_ascii_case("k") {
             ev.prevent_default();
             match state.dialog.get_untracked() {

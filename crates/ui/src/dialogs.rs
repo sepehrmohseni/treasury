@@ -75,6 +75,27 @@ pub fn Dialogs() -> impl IntoView {
             .into_any(),
         Dialog::Settings => view! { <SettingsDialog /> }.into_any(),
         Dialog::About => view! { <AboutDialog /> }.into_any(),
+        Dialog::Shortcuts => view! { <crate::shortcuts::ShortcutsDialog /> }.into_any(),
+        Dialog::Value {
+            result,
+            set,
+            row,
+            column,
+            name,
+            type_name,
+        } => view! {
+            <crate::value::ValueDialog result=result set=set row=row column=column name=name type_name=type_name />
+        }
+        .into_any(),
+        Dialog::Overview(id) => {
+            view! { <crate::overview::OverviewDialog connection=id /> }.into_any()
+        }
+        Dialog::Generate { connection, node } => {
+            view! { <crate::generate::GenerateDialog connection=connection node=node /> }.into_any()
+        }
+        Dialog::Export { connection, node } => {
+            view! { <crate::export::ExportDialog connection=connection node=node /> }.into_any()
+        }
         Dialog::Palette => view! { <crate::palette::Palette /> }.into_any(),
         Dialog::ReviewEdits {
             result,

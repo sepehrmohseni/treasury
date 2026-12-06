@@ -196,6 +196,26 @@ mod desktop {
             &s.wait(&cell(1, 2), 10),
             "arguments[0].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))",
         );
+        // The footer adds up the numbers selected, and says how long the statement took.
+        s.wait_text(
+            &shown(".result-foot .sel-stats"),
+            "2 cells · sum 2 · avg 2 · min 2 · max 2",
+            10,
+        );
+        let rows = s.text(&s.wait(&shown(".result-foot .rows-text"), 10));
+        assert!(
+            rows.starts_with("1 row in ") && rows.ends_with(" ms"),
+            "{rows}"
+        );
+        // Shift+Enter shows the selected value in full.
+        s.keys(
+            &s.wait(&shown(".grid"), 10),
+            &format!("{}{}{}", key::SHIFT, key::ENTER, key::NULL),
+        );
+        s.wait_text(".dialog.value-viewer .value-text", "deux", 10);
+        s.wait_text(".dialog.value-viewer header", "name, row 1", 10);
+        s.click_css(".dialog.value-viewer footer .btn.primary");
+        s.wait_script("return !document.querySelector('.dialog.value-viewer')", 10);
         s.script_on(
             &s.wait(&shown(".result-foot .copy-as"), 10),
             "arguments[0].value = 'CSV'; \
@@ -251,6 +271,22 @@ mod desktop {
         s.click_css(".props-nav .s-ddl");
         s.wait_text(".object-props .ddl-text", "CREATE TABLE", 30);
         shot("8-tree");
+        // Export data, from the right-click menu: a format, then the file.
+        s.script_on(
+            &s.wait_item(".tree .item", "smoke", 10),
+            "arguments[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 300 }))",
+        );
+        s.click_css(".context-menu .m-export");
+        s.wait_text(".dialog.export header", "Export data: smoke", 10);
+        s.click_css(".dialog.export .ex-xlsx");
+        s.wait_text(".dialog.export", "next sheet", 10);
+        assert_eq!(
+            s.script("return document.querySelector('.dialog.export .ex-xlsx').getAttribute('aria-pressed')"),
+            serde_json::json!("true")
+        );
+        shot("8a-export");
+        s.click_css(".dialog.export footer .btn:not(.primary)");
+        s.wait_script("return !document.querySelector('.dialog.export')", 10);
         // Its rows, from the right-click menu, in the grid that edits them.
         s.script_on(
             &s.wait_item(".tree .item", "smoke", 10),
@@ -430,6 +466,92 @@ mod desktop {
         let tabs = s.text(&s.wait(&shown(".result-tabs"), 10));
         assert!(!tabs.contains("3") && !tabs.contains("2 ·"), "{tabs}");
 
+        // Explain: the plan of the statement under the cursor, in a tab beside the results.
+        s.clear(&editor);
+        s.keys(&editor, "SELECT n FROM script_t WHERE n > 1 ORDER BY n");
+        s.click_css(".toolbar .explain");
+        s.wait_text(&shown(".plan-title"), "Estimated plan", 30);
+        let tree = s.wait_text(&shown(".plan-tree"), "Sort", 10);
+        assert!(tree.contains("script_t"), "{tree}");
+        // Measuring runs it and times each step.
+        s.click_css(&shown(".plan-measure"));
+        s.wait_text(&shown(".plan-title"), "Measured plan", 30);
+        s.wait_text(&shown(".plan-tree thead"), "Time (ms)", 10);
+        shot("12b-plan");
+        // A statement that could write is never run to measure it: the estimate comes back.
+        s.clear(&editor);
+        s.keys(&editor, "DELETE FROM script_t");
+        s.click_css(".toolbar .explain");
+        s.wait_text(&shown(".plan-tree"), "ModifyTable", 30);
+        s.click_css(&shown(".plan-measure"));
+        s.wait_text(&shown(".plan-note"), "could change data", 30);
+        assert_eq!(s.text(&s.wait(&shown(".plan-title"), 10)), "Estimated plan");
+        // Running a statement shows its result rather than the plan, and the rows are all there.
+        run(&s, "SELECT count(*) AS n FROM script_t");
+        s.wait_text(&cell(1, 1), "2", 30);
+        assert!(s.find(&shown(".plan")).is_none());
+        s.click_css(&shown(".result-tabs .plan-tab"));
+        s.wait(&shown(".plan"), 10);
+        s.click(&s.wait_item(&shown(".result-tabs button"), "Result", 10));
+        s.wait_text(&cell(1, 1), "2", 10);
+
+        // A chart of the rows, in place of the grid: bars of the first column of numbers by
+        // the column of text, then a second column beside the first, then lines.
+        run(
+            &s,
+            "SELECT 'item ' || g AS name, g AS n, g * 1.5 AS amount FROM generate_series(1, 12) g",
+        );
+        s.wait_text(&cell(1, 1), "item 1", 30);
+        s.click_css(&shown(".result-foot .chart-toggle"));
+        let bars = |n: usize| {
+            format!(
+                "return document.querySelectorAll('.pane:not([hidden]) .chart-plot svg .bar').length === {n}"
+            )
+        };
+        s.wait_script(&bars(12), 30);
+        s.wait_script(
+            "return document.querySelector('.pane:not([hidden]) .grid').hidden",
+            10,
+        );
+        s.script(
+            "const s = document.querySelectorAll('.pane:not([hidden]) .chart-value')[1]; \
+             s.value = s.querySelector('option:last-child').value; \
+             s.dispatchEvent(new Event('change', { bubbles: true }));",
+        );
+        s.wait_script(&bars(24), 30);
+        s.wait_script(
+            "return document.querySelector('.pane:not([hidden]) .chart-plot svg').textContent.includes('amount')",
+            10,
+        );
+        s.click_css(&shown(".chart-bar .chart-line"));
+        s.wait_script(
+            "return document.querySelectorAll('.pane:not([hidden]) .chart-plot svg .line').length === 2",
+            30,
+        );
+        // The arrow keys read each row's values.
+        let plot = s.wait(&shown(".chart-plot"), 10);
+        s.keys(&plot, &format!("{}{}", key::RIGHT, key::RIGHT));
+        let tip = s.wait_text(&shown(".chart-tip"), "item 2", 10);
+        assert!(tip.contains("3.0") && tip.contains("amount"), "{tip}");
+        // The chart wears the theme's colours, the sheet behind it and the first column blue,
+        // and the tooltip stands beside its row: the content security policy refuses style
+        // attributes, which would leave the one black and the other in the corner.
+        let paint = s.script(
+            "const svg = document.querySelector('.pane:not([hidden]) .chart-plot svg'); \
+             const tip = document.querySelector('.pane:not([hidden]) .chart-tip'); \
+             return [getComputedStyle(svg.querySelector('.bg')).fill, \
+               getComputedStyle(svg.querySelector('.line')).stroke, \
+               tip.offsetLeft > 40 ? 'beside' : 'in the corner at ' + tip.offsetLeft].join(' | ');",
+        );
+        assert_eq!(
+            paint.as_str(),
+            Some("rgb(251, 249, 244) | rgb(37, 125, 224) | beside")
+        );
+        shot("12c-chart");
+        // The grid comes back as it was.
+        s.click_css(&shown(".result-foot .chart-toggle"));
+        s.wait_text(&cell(1, 1), "item 1", 10);
+
         // Completion: a table after FROM, then a column of the table the statement names.
         s.clear(&editor);
         s.keys(&editor, "SELECT * FROM smo");
@@ -442,6 +564,27 @@ mod desktop {
         s.keys(&editor, &key::ENTER.to_string());
         s.wait_text(".editor pre", "SELECT * FROM smoke WHERE name", 10);
         assert!(s.find(".completions").is_none());
+
+        // Ctrl+/ comments the line out and back in; Enter keeps the indentation; Tab and
+        // Shift+Tab indent and outdent.
+        s.keys(&editor, &format!("{}/{}", key::CONTROL, key::NULL));
+        s.wait_text(".editor pre", "-- SELECT * FROM smoke WHERE name", 10);
+        s.keys(&editor, &format!("{}/{}", key::CONTROL, key::NULL));
+        s.wait_value(&editor, "SELECT * FROM smoke WHERE name", 10);
+        s.clear(&editor);
+        s.keys(
+            &editor,
+            &format!("SELECT{}{}a,{}b", key::ENTER, key::TAB, key::ENTER),
+        );
+        s.wait_value(&editor, "SELECT\n    a,\n    b", 10);
+        // WebKitGTK names Shift+Tab "Unidentified"; only its code and key code say Tab.
+        s.keys(&editor, &format!("{}{}{}", key::SHIFT, key::TAB, key::NULL));
+        s.wait_value(&editor, "SELECT\n    a,\nb", 10);
+        // F1 lists the shortcuts.
+        s.keys(&editor, &key::F1.to_string());
+        s.wait_text(".dialog.shortcuts", "Explain the statement", 10);
+        s.click_css(".dialog.shortcuts .btn.primary");
+        s.wait_script("return !document.querySelector('.dialog.shortcuts')", 10);
 
         // The command palette: Ctrl+K, a few letters of a table's name, Enter shows its rows.
         s.keys(&editor, &format!("{}k{}", key::CONTROL, key::NULL));
@@ -595,6 +738,24 @@ mod desktop {
         assert!(s.find(".navigator .tree").is_none());
         s.click(&s.wait_item(".navigator > .item", "smoke-prod", 10));
         s.wait_item(".navigator .tree .item", "public", 30);
+
+        // The server overview: the light figures at once, storage and statistics when asked.
+        s.script_on(
+            &s.wait_item(".navigator > .item", "smoke-prod", 10),
+            "arguments[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 200 }))",
+        );
+        s.click_css(".context-menu .m-overview");
+        // Each group of figures is a list of its own; the body holds them all.
+        let overview = s.wait_text(".dialog.overview .body", "Connections", 30);
+        assert!(overview.contains("Version"), "{overview}");
+        s.wait_text(".dialog.overview header", "Server overview: smoke-prod", 10);
+        let more = s.wait(".dialog.overview .ov-more", 10);
+        assert_eq!(s.text(&more).trim(), "Read storage and statistics");
+        s.click(&more);
+        s.wait_text(".dialog.overview", "Largest tables", 60);
+        shot("18b-overview");
+        s.click_css(".dialog.overview footer .btn.primary");
+        s.wait_script("return !document.querySelector('.dialog.overview')", 10);
 
         // Deleting a connection asks first; the right-click menu edits it.
         s.script_on(

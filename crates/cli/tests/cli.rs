@@ -125,5 +125,17 @@ mod docker {
             std::fs::read_to_string(&out).unwrap(),
             "id,name\n1,ada\n2,bob\n"
         );
+        let out = dir.path().join("t.xlsx");
+        let report = ok(&[
+            "export",
+            "--format",
+            "xlsx",
+            "--out",
+            out.to_str().unwrap(),
+            "SELECT id, name FROM t ORDER BY id",
+        ]);
+        assert!(report.starts_with("Wrote 2 rows"), "{report}");
+        // A workbook is a zip archive.
+        assert!(std::fs::read(&out).unwrap().starts_with(b"PK\x03\x04"));
     }
 }

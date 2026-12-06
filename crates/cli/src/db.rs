@@ -405,6 +405,8 @@ pub enum ExportFormat {
     Ndjson,
     /// Apache Parquet.
     Parquet,
+    /// An Excel workbook.
+    Xlsx,
 }
 
 /// Streams the result of a read into a file.
@@ -423,6 +425,7 @@ pub async fn export(c: &Conn, sql: &str, out: &Path, format: ExportFormat) -> Re
         ExportFormat::Json => treasury_export::Format::Json,
         ExportFormat::Ndjson => treasury_export::Format::Ndjson,
         ExportFormat::Parquet => treasury_export::Format::Parquet,
+        ExportFormat::Xlsx => treasury_export::Format::Xlsx,
     };
     let report = treasury_export::export_execution(&execution, 0, out, &format, &|_| {})
         .await

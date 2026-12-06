@@ -24,6 +24,8 @@ use treasury_core::guard::{
     self, BlockReason, Confirmation, DEFAULT_COUNT_THRESHOLD, Decision, NameReason, Policy,
     UNLOCK_DURATION,
 };
+use treasury_core::health::{Metric, MetricSet};
+use treasury_core::plan::{ExplainMode, Plan};
 use treasury_core::value::Value;
 use treasury_core::{Error, ErrorKind, Result};
 use treasury_store::{HistoryEntry, RunStatus, Store};
@@ -583,7 +585,7 @@ impl Runtime {
     pub fn status(&self, rid: u64) -> Result<ExecutionStatus> {
         let r = self.running(rid)?;
         self.record(&r, false);
-        Ok(r.execution.status())
+        Ok(timed(&r))
     }
 
     /// Reads statement `rid` to its end, for running a script one statement after another, and
@@ -592,7 +594,16 @@ impl Runtime {
         let r = self.running(rid)?;
         let _ = r.execution.read_to_end().await;
         self.record(&r, false);
-        Ok(r.execution.status())
+        Ok(timed(&r))
+    }
+
+    /// How statement `rid` stands once it has read past the end of its last complete result
+    /// set: finished, when the server has nothing more to send. Reads no rows of another set.
+    pub async fn settle(&self, rid: u64) -> Result<ExecutionStatus> {
+        let r = self.running(rid)?;
+        r.execution.settle().await;
+        self.record(&r, false);
+        Ok(timed(&r))
     }
 
     /// The result cursor, for exports.
@@ -669,21 +680,123 @@ impl Runtime {
             None if r.cancelled.load(Ordering::Relaxed) => RunStatus::Cancelled,
             None => RunStatus::Ok,
         };
-        let ended = r.execution.last_event().unwrap_or_else(Instant::now);
-        let took = i64::try_from(ended.saturating_duration_since(r.started).as_millis())
-            .unwrap_or(i64::MAX);
+        let took = i64::try_from(elapsed_ms(r)).unwrap_or(i64::MAX);
         let _ = self.store.finish_history(id, took, rows, outcome);
+    }
+
+    /// The plan of `statement` on connection `id`. It is read on the connection's second
+    /// session, which is read-only, so a plan never waits behind a result being read and a
+    /// measured plan can never write. `analyze` runs the statement to measure it, so it is
+    /// honoured only for a statement the guardrails read as a read; anything else gets the
+    /// estimate, and the plan says which it is.
+    pub async fn explain(&self, id: &ConnectionId, statement: &str, analyze: bool) -> Result<Plan> {
+        let live = self.live(id).await?;
+        let explain = live.meta.explain().ok_or_else(|| {
+            Error::unsupported(format!(
+                "Treasury cannot show query plans for {} yet.",
+                live.config.engine.display_name()
+            ))
+        })?;
+        let reviewed = guard::review(&live.policy(), live.session.analyzer(), statement);
+        let [one] = reviewed.as_slice() else {
+            return Err(guard_error(
+                "Put the cursor in one statement to see its plan.",
+            ));
+        };
+        let requested = if analyze {
+            ExplainMode::Analyze
+        } else {
+            ExplainMode::Estimate
+        };
+        explain
+            .explain(
+                statement,
+                guard::explain_mode(one.statement.class, requested),
+            )
+            .await
+    }
+
+    /// Stops a measured plan running on connection `id`.
+    pub async fn cancel_explain(&self, id: &ConnectionId) -> Result<()> {
+        let live = self.live(id).await?;
+        if let Some(c) = live.meta.cancel() {
+            c.cancel().await?;
+        }
+        Ok(())
+    }
+
+    /// The server's overview figures: `set` Light on opening the overview, Heavy when asked
+    /// for. Read on the read-only second session.
+    pub async fn metrics(&self, id: &ConnectionId, set: MetricSet) -> Result<Vec<Metric>> {
+        let live = self.live(id).await?;
+        let health = live.meta.health().ok_or_else(|| {
+            Error::unsupported(format!(
+                "Treasury cannot show an overview of {} yet.",
+                live.config.engine.display_name()
+            ))
+        })?;
+        health.metrics(set).await
     }
 
     /// The count query for an UPDATE or DELETE, for showing before it runs.
     pub async fn count_plan(&self, id: &ConnectionId, statement: &str) -> Result<CountPlan> {
         Ok(self.live(id).await?.session.analyzer().count(statement))
     }
+
+    /// Runs `statement`, which must only read, without the row limit, and streams its first
+    /// result set into `dest` as `format`: every row of a table, exported from the navigator
+    /// without opening it. The statement is reviewed like one typed in the editor, and it ends
+    /// up in the history like one.
+    pub async fn export_query(
+        &self,
+        id: &ConnectionId,
+        statement: &str,
+        dest: &std::path::Path,
+        format: &treasury_export::Format,
+    ) -> Result<treasury_export::Report> {
+        let prepared = self.prepare(id, statement).await?;
+        if let Some(why) = prepared.refused {
+            return Err(guard_error(why));
+        }
+        if prepared.class != StatementClass::Read
+            || prepared.count.is_some()
+            || prepared.name_required.is_some()
+        {
+            return Err(guard_error(
+                "Only a statement that reads can be exported this way. Run it in a SQL editor \
+                 and export its result instead.",
+            ));
+        }
+        let rid = self.run(id, statement, prepared.token, None, false).await?;
+        let exported = match self.execution(rid) {
+            Ok(execution) => {
+                treasury_export::export_execution(&execution, 0, dest, format, &|_| {}).await
+            }
+            Err(e) => Err(e),
+        };
+        self.close(rid);
+        exported
+    }
+}
+
+/// Milliseconds from the start of `r` until the server last sent something for it.
+fn elapsed_ms(r: &Running) -> u64 {
+    let ended = r.execution.last_event().unwrap_or_else(Instant::now);
+    u64::try_from(ended.saturating_duration_since(r.started).as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The status of `r`, with how long it took so far.
+fn timed(r: &Running) -> ExecutionStatus {
+    let mut status = r.execution.status();
+    status.elapsed_ms = Some(elapsed_ms(r));
+    status
 }
 
 mod catalog;
+mod chart;
 mod copy;
 mod edit;
+mod stats;
 
 #[cfg(test)]
 mod tests;

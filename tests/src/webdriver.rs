@@ -19,6 +19,14 @@ pub mod key {
     pub const ENTER: char = '\u{E007}';
     /// Control.
     pub const CONTROL: char = '\u{E009}';
+    /// Tab.
+    pub const TAB: char = '\u{E004}';
+    /// Shift.
+    pub const SHIFT: char = '\u{E008}';
+    /// F1.
+    pub const F1: char = '\u{E031}';
+    /// The right arrow.
+    pub const RIGHT: char = '\u{E014}';
 }
 
 /// Fetches and compiles the page's WebAssembly, and says what happened.
@@ -254,6 +262,30 @@ impl Session {
                 Instant::now() < deadline,
                 "`{script}` stayed false for {secs}s"
             );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    /// Waits up to `secs` until the text field `e` holds exactly `want`. A failure shows what it
+    /// held, where its caret was and whether it had the focus.
+    pub fn wait_value(&self, e: &Element, want: &str, secs: u64) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let held = self.script_on(e, "return arguments[0].value");
+            if held.as_str() == Some(want) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let caret = self.script_on(
+                    e,
+                    "const f = arguments[0];\
+                     return f.selectionStart + '..' + f.selectionEnd + (document.activeElement === f ? ', focused' : ', not focused');",
+                );
+                panic!(
+                    "the field held {held} (caret {caret}), not {want:?}, for {secs}s; the window shows:\n{}",
+                    self.report()
+                );
+            }
             std::thread::sleep(Duration::from_millis(150));
         }
     }

@@ -38,6 +38,29 @@ pub enum Dialog {
     Settings,
     /// The version, the license, the author and the project's pages.
     About,
+    /// Every keyboard shortcut.
+    Shortcuts,
+    /// One value of a result, in full.
+    Value {
+        result: u64,
+        set: usize,
+        row: u64,
+        column: usize,
+        name: String,
+        type_name: String,
+    },
+    /// What the server of an open connection reports about itself.
+    Overview(ConnectionId),
+    /// Statements written from a table's columns.
+    Generate {
+        connection: ConnectionId,
+        node: ObjectNode,
+    },
+    /// Every row of a table, view or collection, to a file.
+    Export {
+        connection: ConnectionId,
+        node: ObjectNode,
+    },
     /// The statements pending grid edits become, before they are saved.
     ReviewEdits {
         result: u64,
@@ -118,6 +141,12 @@ pub struct Output {
     pub statements: RwSignal<HashMap<u64, String>>,
     /// Grid edits not saved yet.
     pub pending: RwSignal<usize>,
+    /// The plan asked for last, shown in a tab of its own beside the results.
+    pub plan: RwSignal<Option<crate::plan::PlanRequest>>,
+    /// The plan's tab is the one shown.
+    pub plan_shown: RwSignal<bool>,
+    /// The results show a chart in place of the grid.
+    pub chart_shown: RwSignal<bool>,
 }
 
 impl Output {
@@ -127,6 +156,9 @@ impl Output {
             statuses: RwSignal::new(HashMap::new()),
             statements: RwSignal::new(HashMap::new()),
             pending: RwSignal::new(0),
+            plan: RwSignal::new(None),
+            plan_shown: RwSignal::new(false),
+            chart_shown: RwSignal::new(false),
         }
     }
 
@@ -149,6 +181,7 @@ pub struct Script {
 pub enum EditorCommand {
     RunAll,
     Format,
+    Explain,
 }
 
 /// What the sidebar lists.

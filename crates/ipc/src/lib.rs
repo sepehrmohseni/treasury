@@ -102,6 +102,32 @@ impl Link {
     }
 }
 
+/// Figures for the cells selected in a grid.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionStats {
+    /// Cells selected.
+    pub cells: u64,
+    /// Cells that are not NULL.
+    pub values: u64,
+    /// Different values among them.
+    pub distinct: u64,
+    /// Values that are numbers.
+    pub numbers: u64,
+    /// The numbers added up.
+    pub sum: Option<String>,
+    /// Their average.
+    pub average: Option<String>,
+    /// The smallest number.
+    pub min: Option<String>,
+    /// The largest number.
+    pub max: Option<String>,
+    /// A floating-point number was among them, or the sum outgrew 38 digits, so the sum and
+    /// the average are rounded.
+    pub approximate: bool,
+    /// The selection has more rows than were read; the figures cover the first ones.
+    pub cut: bool,
+}
+
 /// Facts the interface needs at start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppFacts {
@@ -180,11 +206,19 @@ pub enum ExportFormat {
     Ndjson,
     /// Apache Parquet.
     Parquet,
+    /// An Excel workbook.
+    Xlsx,
 }
 
 impl ExportFormat {
     /// Every format, in menu order.
-    pub const ALL: [ExportFormat; 4] = [Self::Csv, Self::Json, Self::Ndjson, Self::Parquet];
+    pub const ALL: [ExportFormat; 5] = [
+        Self::Csv,
+        Self::Xlsx,
+        Self::Json,
+        Self::Ndjson,
+        Self::Parquet,
+    ];
 
     /// The file extension.
     pub fn extension(self) -> &'static str {
@@ -193,6 +227,7 @@ impl ExportFormat {
             Self::Json => "json",
             Self::Ndjson => "ndjson",
             Self::Parquet => "parquet",
+            Self::Xlsx => "xlsx",
         }
     }
 
@@ -203,6 +238,7 @@ impl ExportFormat {
             Self::Json => "JSON",
             Self::Ndjson => "NDJSON",
             Self::Parquet => "Parquet",
+            Self::Xlsx => "Excel",
         }
     }
 }
@@ -520,6 +556,93 @@ impl CopyFormat {
             CopyFormat::Insert => "INSERT",
         }
     }
+}
+
+/// One value of a result, in full, for the value viewer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellView {
+    /// Its text: binary data as hex.
+    pub text: String,
+    /// The value is NULL.
+    pub null: bool,
+    /// The value is JSON or a document, so it can be shown indented.
+    pub json: bool,
+    /// The text was cut short at the viewer's limit.
+    pub cut: bool,
+}
+
+/// How a chart draws a result's rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartKind {
+    /// Bars side by side, one group to a row.
+    #[default]
+    Bar,
+    /// Lines through the rows in order.
+    Line,
+}
+
+/// The most columns of numbers one chart draws. Three colours stay apart for every reader,
+/// colour-blind readers among them, in both themes.
+pub const CHART_SERIES: usize = 3;
+
+impl ChartKind {
+    /// Both kinds, in menu order.
+    pub const ALL: [ChartKind; 2] = [Self::Bar, Self::Line];
+
+    /// The most rows a chart of this kind draws: beyond these, bars are too thin to read.
+    pub fn rows(self) -> usize {
+        match self {
+            Self::Bar => 200,
+            Self::Line => 2_000,
+        }
+    }
+
+    /// The button label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bar => "Bar",
+            Self::Line => "Line",
+        }
+    }
+}
+
+/// What to chart: the column that names each row (none: the row number) and the columns of
+/// numbers, at most [`CHART_SERIES`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChartRequest {
+    /// Bars or lines.
+    pub kind: ChartKind,
+    /// The column read for each row's label.
+    pub label: Option<usize>,
+    /// The columns plotted, in legend order.
+    pub values: Vec<usize>,
+}
+
+/// One column of numbers in a chart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChartSeries {
+    /// The column's name.
+    pub name: String,
+    /// Each row's value as a number to plot; `None` for NULL or a value that is not a number.
+    pub values: Vec<Option<f64>>,
+    /// Each row's value as the server sent it, for the tooltip.
+    pub texts: Vec<String>,
+}
+
+/// The rows a chart draws.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChartData {
+    /// The label column's name; `None` when rows are labelled by number.
+    pub label_name: Option<String>,
+    /// Each row's label.
+    pub labels: Vec<String>,
+    /// The columns plotted.
+    pub series: Vec<ChartSeries>,
+    /// The result has more rows than the chart draws.
+    pub cut: bool,
+    /// Values left out because they are not numbers (NULLs are not counted).
+    pub skipped: u64,
 }
 
 /// Text copied from the grid.

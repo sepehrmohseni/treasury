@@ -8,13 +8,15 @@ use tauri::State;
 use treasury_core::config::{ConnectionConfig, ConnectionId, Engine};
 use treasury_core::cursor::ExecutionStatus;
 use treasury_core::format::{FormatOptions, display};
+use treasury_core::health::{Metric, MetricSet};
+use treasury_core::plan::Plan;
 use treasury_core::schema::{ChildPage, ChildQuery, ObjectDetails, ObjectPath};
 use treasury_core::{Error, Result};
 use treasury_ipc::{
-    AppFacts, CatalogView, ColumnView, ConnectionView, CopyFormat, CopyView, EditInfo,
-    ExportFormat, ExportView, HistoryView, ImportItem, ImportPreview, Link, LiveView, NAME_LIMIT,
-    Prepared, RowEdits, RunOutcome, SavedQueryView, SecretInput, Setting, TabView, UpdateView,
-    WindowView, folder_path,
+    AppFacts, CatalogView, CellView, ChartData, ChartRequest, ColumnView, ConnectionView,
+    CopyFormat, CopyView, EditInfo, ExportFormat, ExportView, HistoryView, ImportItem,
+    ImportPreview, Link, LiveView, NAME_LIMIT, Prepared, RowEdits, RunOutcome, SavedQueryView,
+    SecretInput, SelectionStats, Setting, TabView, UpdateView, WindowView, folder_path,
 };
 use treasury_store::{RunStatus, SavedQuery, TabState};
 
@@ -184,6 +186,33 @@ pub async fn prepare(
     state.runtime.prepare(&id, &statement).await
 }
 
+/// The plan of `statement`; `analyze` measures it by running it, for reads only.
+#[tauri::command]
+pub async fn explain(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    statement: String,
+    analyze: bool,
+) -> Result<Plan> {
+    state.runtime.explain(&id, &statement, analyze).await
+}
+
+/// Stops a measured plan.
+#[tauri::command]
+pub async fn cancel_explain(state: State<'_, AppState>, id: ConnectionId) -> Result<()> {
+    state.runtime.cancel_explain(&id).await
+}
+
+/// The server overview's figures.
+#[tauri::command]
+pub async fn metrics(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    set: MetricSet,
+) -> Result<Vec<Metric>> {
+    state.runtime.metrics(&id, set).await
+}
+
 #[tauri::command]
 pub async fn run(
     state: State<'_, AppState>,
@@ -228,6 +257,12 @@ pub fn status(state: State<'_, AppState>, result: u64) -> Result<ExecutionStatus
 }
 
 /// Reads statement `result` to its end and returns how it ended.
+/// How a statement stands once it has read past its last complete result set.
+#[tauri::command]
+pub async fn settle(state: State<'_, AppState>, result: u64) -> Result<ExecutionStatus> {
+    state.runtime.settle(result).await
+}
+
 #[tauri::command]
 pub async fn finish(state: State<'_, AppState>, result: u64) -> Result<ExecutionStatus> {
     state.runtime.finish(result).await
@@ -268,6 +303,53 @@ pub async fn edit_apply(
     state.runtime.edit_apply(result, set, &edits).await
 }
 
+/// Figures for rows `start..end` and `columns` of a result set: count, sum, average and more.
+#[tauri::command]
+pub async fn selection_stats(
+    state: State<'_, AppState>,
+    result: u64,
+    set: usize,
+    start: u64,
+    end: u64,
+    columns: Vec<usize>,
+) -> Result<SelectionStats> {
+    state
+        .runtime
+        .selection_stats(result, set, start..end, &columns)
+        .await
+}
+
+/// One value of a result set in full, for the value viewer.
+#[tauri::command]
+pub async fn cell_view(
+    state: State<'_, AppState>,
+    result: u64,
+    set: usize,
+    row: u64,
+    column: usize,
+) -> Result<CellView> {
+    state.runtime.cell_view(result, set, row, column).await
+}
+
+/// The first rows of a result set, read for a chart.
+#[tauri::command]
+pub async fn chart_data(
+    state: State<'_, AppState>,
+    result: u64,
+    set: usize,
+    request: ChartRequest,
+) -> Result<ChartData> {
+    state.runtime.chart_data(result, set, &request).await
+}
+
+/// Writes a chart, drawn by the chart view, to the .svg file the user chose.
+#[tauri::command]
+pub async fn save_chart(path: PathBuf, svg: String) -> Result<u64> {
+    tauri::async_runtime::spawn_blocking(move || treasury_export::save_svg(&path, &svg))
+        .await
+        .map_err(|_| Error::internal("the chart could not be saved"))?
+}
+
 /// Rows `start..end` and `columns` of a result set, as text for the clipboard.
 #[tauri::command]
 pub async fn copy_rows(
@@ -294,19 +376,45 @@ pub async fn export_result(
     format: ExportFormat,
 ) -> Result<ExportView> {
     let execution = state.runtime.execution(result)?;
-    let format = match format {
+    let report =
+        treasury_export::export_execution(&execution, set, &path, &file_format(format), &|_| {})
+            .await?;
+    Ok(export_view(report))
+}
+
+/// Every row a reading statement returns, streamed to a file: a table exported from the
+/// navigator without opening it.
+#[tauri::command]
+pub async fn export_query(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    statement: String,
+    path: PathBuf,
+    format: ExportFormat,
+) -> Result<ExportView> {
+    let report = state
+        .runtime
+        .export_query(&id, &statement, &path, &file_format(format))
+        .await?;
+    Ok(export_view(report))
+}
+
+fn file_format(format: ExportFormat) -> treasury_export::Format {
+    match format {
         ExportFormat::Csv => treasury_export::Format::csv(),
         ExportFormat::Json => treasury_export::Format::Json,
         ExportFormat::Ndjson => treasury_export::Format::Ndjson,
         ExportFormat::Parquet => treasury_export::Format::Parquet,
-    };
-    let report =
-        treasury_export::export_execution(&execution, set, &path, &format, &|_| {}).await?;
-    Ok(ExportView {
+        ExportFormat::Xlsx => treasury_export::Format::Xlsx,
+    }
+}
+
+fn export_view(report: treasury_export::Report) -> ExportView {
+    ExportView {
         rows: report.rows,
         bytes: report.bytes,
         path: report.path,
-    })
+    }
 }
 
 fn read_import(

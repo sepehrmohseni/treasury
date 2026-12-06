@@ -491,6 +491,15 @@ fn entries(target: &MenuTarget) -> Vec<Entry> {
                 let id = id.clone();
                 list.push(entry("Refresh", "m-refresh", move || refresh(&id)));
             }
+            let health = state
+                .live
+                .with_untracked(|m| m.get(&id).is_some_and(|l| l.capabilities.health));
+            if open_now && health {
+                let id = id.clone();
+                list.push(entry("Server overview", "m-overview", move || {
+                    state.dialog.set(Dialog::Overview(id.clone()));
+                }));
+            }
             list.push(entry("Edit connection…", "m-edit", move || {
                 if let Some(c) = config_of(&id) {
                     state.dialog.set(Dialog::Connection(Box::new(c)));
@@ -511,9 +520,30 @@ fn entries(target: &MenuTarget) -> Vec<Entry> {
                 list.push(entry("View data", "m-data", move || {
                     tabs::open_object(c.clone(), n.clone(), ObjectPage::Data);
                 }));
+                if config_of(&connection)
+                    .and_then(|cfg| crate::editor::sql_table(&cfg, &node))
+                    .is_some()
+                {
+                    let (c, n) = (connection.clone(), node.clone());
+                    list.push(entry("Generate SQL…", "m-generate", move || {
+                        state.dialog.set(Dialog::Generate {
+                            connection: c.clone(),
+                            node: n.clone(),
+                        });
+                    }));
+                }
                 if let Some(statement) = config_of(&connection)
                     .and_then(|cfg| crate::editor::browse_statement(&cfg, &node))
                 {
+                    if node.kind != ObjectKind::Key {
+                        let (c, n) = (connection.clone(), node.clone());
+                        list.push(entry("Export data…", "m-export", move || {
+                            state.dialog.set(Dialog::Export {
+                                connection: c.clone(),
+                                node: n.clone(),
+                            });
+                        }));
+                    }
                     let (c, title) = (connection.clone(), node.name.clone());
                     list.push(entry("Read in a SQL editor", "m-select", move || {
                         let (c, title, statement) = (c.clone(), title.clone(), statement.clone());

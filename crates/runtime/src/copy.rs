@@ -8,12 +8,44 @@ use treasury_core::exec::{Column, Row};
 use treasury_core::value::Value;
 use treasury_core::{Error, Result};
 use treasury_export::Format;
-use treasury_ipc::{CopyFormat, CopyView};
+use treasury_ipc::{CellView, CopyFormat, CopyView};
 
 /// The most rows one copy holds.
 pub const COPY_LIMIT: u64 = 10_000;
+/// The most characters the value viewer shows of one value.
+pub const VIEW_CHARS: usize = 4_000_000;
 
 impl Runtime {
+    /// Row `row`, column `column` of result set `set`, in full up to [`VIEW_CHARS`].
+    pub async fn cell_view(
+        &self,
+        rid: u64,
+        set: usize,
+        row: u64,
+        column: usize,
+    ) -> Result<CellView> {
+        let r = self.running(rid)?;
+        let window = r.execution.window(set, row, 1).await?;
+        let value = window
+            .rows
+            .first()
+            .and_then(|r| r.get(column))
+            .ok_or_else(|| Error::internal("that cell does not exist"))?;
+        let cell = treasury_core::format::display(
+            value,
+            &treasury_core::format::FormatOptions {
+                max_chars: VIEW_CHARS,
+                max_bytes: VIEW_CHARS / 2,
+            },
+        );
+        Ok(CellView {
+            json: matches!(value, Value::Json(_) | Value::Document(_)),
+            text: cell.text,
+            null: cell.null,
+            cut: cell.truncated,
+        })
+    }
+
     /// Rows `rows` and columns `columns` (by index) of result set `set`, as text in `format`.
     pub async fn copy(
         &self,

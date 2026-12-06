@@ -510,3 +510,161 @@ async fn a_range_of_a_result_copies_as_text() {
         insert.text
     );
 }
+
+#[tokio::test]
+async fn one_value_is_read_in_full_for_the_viewer() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let rid = run_all(&f, &c, "types").await;
+    let text = f.rt.cell_view(rid, 0, 0, 2).await.unwrap();
+    assert_eq!(text.text, "héllo");
+    assert!(!text.null && !text.json && !text.cut);
+    let int = f.rt.cell_view(rid, 0, 0, 1).await.unwrap();
+    assert_eq!(int.text, "-42");
+    assert!(f.rt.cell_view(rid, 0, 0, 9).await.is_err());
+    assert!(f.rt.cell_view(rid, 0, 5, 0).await.is_err());
+}
+
+#[tokio::test]
+async fn selection_figures_add_up_the_rows_read() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let rid = run_all(&f, &c, "rows 30").await;
+    let s = f.rt.selection_stats(rid, 0, 0..30, &[0]).await.unwrap();
+    assert_eq!((s.cells, s.numbers), (30, 30));
+    assert_eq!(s.sum.as_deref(), Some("465"));
+    assert_eq!(s.average.as_deref(), Some("15.5"));
+    assert_eq!(
+        (s.min.as_deref(), s.max.as_deref()),
+        (Some("1"), Some("30"))
+    );
+    assert!(f.rt.selection_stats(rid, 0, 0..2, &[3]).await.is_err());
+}
+
+#[tokio::test]
+async fn a_read_exports_every_row_and_nothing_else_is_exported() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let dir = tempfile::tempdir().unwrap();
+    let csv = treasury_export::Format::csv();
+    // More rows than the row limit: an export reads them all.
+    let path = dir.path().join("numbers.csv");
+    let report =
+        f.rt.export_query(&c.id, "rows 2500", &path, &csv)
+            .await
+            .unwrap();
+    assert_eq!(report.rows, 2_500);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 2_501);
+    assert_eq!(text.lines().last(), Some("2500"));
+    // A statement that could write is never run for an export.
+    let err =
+        f.rt.export_query(&c.id, "write 1", &dir.path().join("w.csv"), &csv)
+            .await
+            .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Guard);
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("numbers.csv")]);
+}
+
+#[tokio::test]
+async fn a_chart_reads_the_first_rows_as_numbers() {
+    use treasury_ipc::{ChartKind, ChartRequest};
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let rid = run_all(&f, &c, "rows 300").await;
+    let bars = ChartRequest {
+        kind: ChartKind::Bar,
+        label: None,
+        values: vec![0],
+    };
+    let d = f.rt.chart_data(rid, 0, &bars).await.unwrap();
+    // Bars stop at 200 rows and say there are more; lines take all 300.
+    assert_eq!(d.labels.len(), 200);
+    assert!(d.cut);
+    assert_eq!((d.labels[0].as_str(), d.labels[199].as_str()), ("1", "200"));
+    assert_eq!(d.series[0].name, "n");
+    assert_eq!(d.series[0].values[199], Some(200.0));
+    assert_eq!(d.series[0].texts[199], "200");
+    assert_eq!(d.label_name, None);
+    let lines = ChartRequest {
+        kind: ChartKind::Line,
+        label: Some(0),
+        values: vec![0],
+    };
+    let d = f.rt.chart_data(rid, 0, &lines).await.unwrap();
+    assert_eq!(d.labels.len(), 300);
+    assert!(!d.cut);
+    assert_eq!(d.label_name.as_deref(), Some("n"));
+    // Values that are not numbers are left out and counted; the labels are the values' text.
+    let rid = run_all(&f, &c, "types").await;
+    let mixed = ChartRequest {
+        kind: ChartKind::Bar,
+        label: Some(2),
+        values: vec![1, 2, 0],
+    };
+    let d = f.rt.chart_data(rid, 0, &mixed).await.unwrap();
+    assert_eq!(d.labels, vec!["héllo".to_owned()]);
+    assert_eq!(d.series[0].values, vec![Some(-42.0)]);
+    assert_eq!(d.series[1].values, vec![None]);
+    assert_eq!(d.skipped, 2);
+    // Nothing to plot, too many columns, or a column that is not there: refused.
+    for values in [vec![], vec![1, 1, 1, 1], vec![9]] {
+        let request = ChartRequest {
+            kind: ChartKind::Bar,
+            label: None,
+            values,
+        };
+        assert!(f.rt.chart_data(rid, 0, &request).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn plans_are_read_on_the_read_only_session_and_only_reads_are_measured() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let session = |p: &Plan| {
+        p.root
+            .properties
+            .iter()
+            .find(|(k, _)| k == "Session")
+            .map(|(_, v)| v.clone())
+    };
+    let read = f.rt.explain(&c.id, "rows 5", true).await.unwrap();
+    assert_eq!(read.mode, ExplainMode::Analyze);
+    assert_eq!(read.root.actual_rows, Some(7.0));
+    assert_eq!(session(&read).as_deref(), Some("read-only"));
+    // A statement that could write is never run to measure it, only estimated.
+    let write = f.rt.explain(&c.id, "write 1", true).await.unwrap();
+    assert_eq!(write.mode, ExplainMode::Estimate);
+    assert_eq!(write.root.actual_rows, None);
+    let ddl = f.rt.explain(&c.id, "ddl x", true).await.unwrap();
+    assert_eq!(ddl.mode, ExplainMode::Estimate);
+    // Not asked to measure: the estimate.
+    let estimate = f.rt.explain(&c.id, "rows 5", false).await.unwrap();
+    assert_eq!(estimate.mode, ExplainMode::Estimate);
+    f.rt.cancel_explain(&c.id).await.unwrap();
+    // A closed connection has no plans.
+    f.rt.disconnect(&c.id).await;
+    assert!(f.rt.explain(&c.id, "rows 5", false).await.is_err());
+}
+
+#[tokio::test]
+async fn the_overview_reads_light_figures_then_heavy_ones() {
+    use treasury_core::health::{MetricSet, MetricStatus};
+    let f = runtime();
+    let c = open(&f.rt, Environment::Production).await;
+    let light = f.rt.metrics(&c.id, MetricSet::Light).await.unwrap();
+    assert_eq!(light.len(), 2);
+    assert!(matches!(
+        &light[1].status,
+        MetricStatus::NeedsGrant { grant } if grant == "pg_monitor"
+    ));
+    let heavy = f.rt.metrics(&c.id, MetricSet::Heavy).await.unwrap();
+    assert_eq!(heavy[0].id, "largest_tables");
+    f.driver.restart();
+    assert!(f.rt.metrics(&c.id, MetricSet::Light).await.is_err());
+}

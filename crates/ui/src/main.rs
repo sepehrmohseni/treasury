@@ -4,19 +4,27 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod chart;
 mod complete;
 mod dialogs;
 mod editor;
+mod export;
+mod generate;
 mod grid;
 mod history;
 mod home;
 mod ipc;
 mod navigator;
 mod objects;
+mod overview;
 mod palette;
+mod plan;
+mod shortcuts;
 mod sidebar;
 mod state;
 mod tabs;
+mod textedit;
+mod value;
 
 fn main() {
     console_error_panic_hook::set_once();
