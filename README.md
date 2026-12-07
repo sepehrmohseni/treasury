@@ -8,8 +8,9 @@ By [Sepehr Mohseni](https://sepehrmohseni.com)
 
 Treasury is an open-source database client for PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB,
 Redis and Valkey, with a desktop app and a command line tool. It reads each statement before the
-server does: it knows which ones write, shows how many rows an UPDATE or DELETE would change, and
-keeps production connections read-only until you unlock them.
+server does: it knows which ones write, shows how many rows an UPDATE or DELETE would change,
+asks before anything that throws data away, and keeps production connections read-only until
+you unlock them.
 
 It has no account, no paid tier and no telemetry. Downloads for Linux, macOS and Windows are on
 the [project page](https://sepehrmohseni.github.io/treasury/) and with each
@@ -29,8 +30,12 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
   keys, DDL and size, and its rows in an editable grid. Filter the rows with a SQL condition (a
   query document for MongoDB) and click column headers to sort them; both run on the server.
   The tree reads itself again after a statement creates, changes or drops an object.
-- Work in several tabs per connection, kept with their text across restarts, and save tabs as
-  queries in folders. Search the history of what ran on each connection.
+- Work in tabs, kept with their text across restarts, and save tabs as queries in folders. Each
+  SQL tab has its own connection and its own database or schema: pick them in the editor's
+  toolbar, or with Ctrl+9 and Ctrl+0. Tabs of every connection share one strip, and a `USE`,
+  `SET search_path` or Redis `SELECT` typed in a tab moves its picker too. Ctrl+E lists the
+  open tabs, to show one by typing part of its name. Search the history of what ran on each
+  connection.
 - Write statements in an editor that highlights them and suggests names; run the one under the
   cursor with Ctrl+Enter, or all of them in turn with Shift+Ctrl+Enter. Plain SELECTs get a
   1,000-row limit unless you turn it off. Ctrl+/ comments lines out and back in, Tab and
@@ -43,10 +48,14 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
   cache hit rate, and on request the largest tables, unused indexes, sessions that run long or
   wait on locks, and replicas. A figure your account cannot read says which grant it needs.
 - Read results in a grid that only fetches the rows in view, so large results stay fast; copy a
-  selection as TSV, CSV, JSON, Markdown or INSERT statements. Select cells to see their count,
-  sum, average, smallest and largest under the grid, added exactly. The row panel (F7) shows the
-  selected row beside the grid, one field per line, and Shift+Enter opens a value in full, with
-  JSON indented.
+  selection as TSV, CSV, JSON, Markdown or INSERT statements. Filter the result of any query
+  with a condition and sort it by clicking column headers: the query is read again on the
+  server with them laid over it, its text stays as you wrote it, and its rows stay editable.
+  Select cells to see their count, sum, average, smallest and largest under the grid, added
+  exactly. The row panel (F7) shows the selected row beside the grid, one field per line, where
+  a double-click changes a field.
+  Shift+Enter opens a value in full: JSON and XML indented, binary data as a hex dump, and an
+  image as the picture.
 - Draw a result as a bar or line chart, with up to three columns of numbers, and save it as an
   SVG image. The grid stays a click away.
 - Edit, add and delete the rows of a result that comes from one table, edit the documents a
@@ -56,6 +65,8 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
 - Export a result, or every row of a table from the navigator, to CSV, Excel, JSON, NDJSON or
   Parquet. Export streams to the file. In Excel, numbers, dates and true or false stay typed,
   and a value a spreadsheet would round is written as text.
+- In Settings, pick a light or dark theme, the size the whole window draws at (80% to 175%),
+  comfortable or compact rows, and the row limit.
 
 The app is a [Tauri](https://tauri.app) window around the Rust core; its interface is written in
 Rust too ([ADR 0011](docs/decisions/0011-ui-in-rust-with-leptos.md)).
@@ -94,8 +105,9 @@ treasury export --format parquet --out orders.parquet postgres://app@db.internal
 ```
 
 Sessions are read-only unless `--write` is given. On shared databases a write first shows how
-many rows it changes; with `--production`, destructive statements, statements without `WHERE`
-and changes above 1,000 rows ask for the connection name, which can only be typed at a terminal.
+many rows it changes. Statements that throw data away (DROP, TRUNCATE, or UPDATE and DELETE
+without `WHERE`) ask for a yes on every connection; with `--production`, they and changes above
+1,000 rows ask for the connection name instead. Either answer can only be typed at a terminal.
 
 ## Project page
 

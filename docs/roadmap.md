@@ -1,19 +1,17 @@
 # Roadmap
 
-Treasury 0.2.0 is a database client for everyday work on PostgreSQL, MySQL, MariaDB, SQL Server,
-MongoDB, Redis and Valkey: connect, browse, query in tabs, read and chart results, edit rows,
-export them, and see how the server runs a statement, with the guardrails around every
-statement. The [README](../README.md) lists what it does. Everything below comes after it,
-roughly in this order. Nothing here is promised for a date; each item ships when it is finished
-and tested, and the list changes as people ask for things.
+Treasury 0.3.0 is a database client for everyday work on PostgreSQL, MySQL, MariaDB, SQL Server,
+MongoDB, Redis and Valkey: connect, browse, query in tabs that each pick their connection and
+database, filter, sort, read and chart results, edit rows, export them, and see how the server
+runs a statement, with the guardrails around every statement. The [README](../README.md) lists
+what it does. Everything below comes after it, roughly in this order. Nothing here is promised
+for a date; each item ships when it is finished and tested, and the list changes as people ask
+for things.
 
 Ideas and requests are welcome as [issues](https://github.com/sepehrmohseni/treasury/issues).
 
 ## In the workspace
 
-- Density and font size in Settings.
-- Sort and filter for the result of any query, not only a table's data.
-- Editing a row in the row panel, and a viewer for XML and binary values.
 - Importing rows from CSV and Excel files into a table, with a preview, and the statements it
   becomes to read before anything is written.
 - A diagram of a schema's tables and the foreign keys between them.
