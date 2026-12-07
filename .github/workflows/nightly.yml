@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+  # A change to this workflow runs it at once, rather than at night.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nightly.yml
 
 permissions:
   contents: read
@@ -34,6 +39,13 @@ jobs:
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-nextest@0.9.152
+      # The workspace includes the Tauri shell, which links WebKitGTK and these libraries.
+      - name: Install the desktop libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev
       - name: Pull test images
         run: |
           for image in "postgres:$TREASURY_POSTGRES_TAG" "mysql:$TREASURY_MYSQL_TAG" \

@@ -24,6 +24,10 @@
 #   TREASURY_CI_RUST_IMAGE  build the image from another Rust release, e.g. rust:1.101.0-trixie
 #   TREASURY_CI_TARGET_GB   start the build cache afresh once it grows past this (default 30)
 #   TREASURY_SCREENSHOTS    a directory for the desktop test to save screenshots of each screen in
+#   TREASURY_POSTGRES_TAG, TREASURY_MYSQL_TAG, TREASURY_MARIADB_TAG, TREASURY_MSSQL_TAG,
+#   TREASURY_MONGO_TAG, TREASURY_REDIS_TAG, TREASURY_VALKEY_TAG
+#                           the server image tags the integration tests start; the nightly
+#                           workflow sets the oldest supported versions
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -132,9 +136,18 @@ if [ -n "${TREASURY_SCREENSHOTS:-}" ]; then
     --env TREASURY_SCREENSHOTS=/screenshots)
 fi
 
+# The integration tests read these to start other versions of the servers than the default.
+servers=()
+for var in TREASURY_POSTGRES_TAG TREASURY_MYSQL_TAG TREASURY_MARIADB_TAG TREASURY_MSSQL_TAG \
+  TREASURY_MONGO_TAG TREASURY_REDIS_TAG TREASURY_VALKEY_TAG; do
+  if [ -n "${!var:-}" ]; then
+    servers+=(--env "$var=${!var}")
+  fi
+done
+
 # Running as your own user id keeps the read-only checkout readable even with a private umask.
 # The ",z" label lets SELinux hosts (Fedora, RHEL) share the mount; elsewhere it is ignored.
 exec docker run "${common[@]}" ${tty[@]+"${tty[@]}"} ${gpu[@]+"${gpu[@]}"} \
-  ${dockersock[@]+"${dockersock[@]}"} ${shots[@]+"${shots[@]}"} \
+  ${dockersock[@]+"${dockersock[@]}"} ${shots[@]+"${shots[@]}"} ${servers[@]+"${servers[@]}"} \
   --volume "$root:/src:ro,z" \
   "$image" "$@"
