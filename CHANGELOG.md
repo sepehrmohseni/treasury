@@ -3,6 +3,17 @@
 Notable changes to Treasury, grouped as Added, Changed and Fixed. Versions follow Semantic
 Versioning.
 
+## 0.4.0 (2026-12-07)
+
+### Added
+
+- Manual commit, with Commit and Roll back in the editor's toolbar
+- Import rows into a table from CSV, TSV, Excel and OpenDocument files
+
+### Fixed
+
+- deps: Serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+
 ## 0.3.0 (2026-12-07)
 
 ### Added
