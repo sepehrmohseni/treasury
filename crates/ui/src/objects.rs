@@ -1,6 +1,7 @@
 //! The editor of a table, view, collection or other object: its properties (columns, indexes,
 //! foreign keys, DDL and facts) and, for objects with rows, its data in the editable grid.
 
+use crate::icons::{Icon, icon};
 use crate::ipc;
 use crate::navigator::{first_page, has_rows};
 use crate::state::{ObjectPage, ui};
@@ -397,6 +398,7 @@ pub fn ObjectHeader() -> impl IntoView {
             view! {
                 <div class="object-head">
                     <div class="object-title">
+                        <span class="kind-icon k-object">{icon(Icon::of(node.kind))}</span>
                         <span class="kind">{kind_label(node.kind)}</span>
                         <strong class="object-name">{node.name.clone()}</strong>
                         {(!place.is_empty()).then(|| view! { <span class="where">{format!("in {place}")}</span> })}
@@ -405,14 +407,14 @@ pub fn ObjectHeader() -> impl IntoView {
                     <div class="object-tabs" role="tablist" aria-label="Object editor">
                         <button role="tab" class="props-tab" class:on=move || page.get() != ObjectPage::Data
                             aria-selected=move || (page.get() != ObjectPage::Data).to_string()
-                            on:click=to_props>"Properties"</button>
+                            on:click=to_props>{icon(Icon::FileText)}"Properties"</button>
                         {has_rows(node.kind).then(|| view! {
                             <button role="tab" class="data-tab" class:on=move || page.get() == ObjectPage::Data
                                 aria-selected=move || (page.get() == ObjectPage::Data).to_string()
-                                on:click=move |_| to_data(ObjectPage::Data)>"Data"</button>
+                                on:click=move |_| to_data(ObjectPage::Data)>{icon(Icon::Table)}"Data"</button>
                         })}
                         <span class="push"></span>
-                        <button class="btn small object-refresh" title="Read it again from the server" on:click=refresh>"Refresh"</button>
+                        <button class="tool object-refresh" aria-label="Refresh" title="Read it again from the server" on:click=refresh>{icon(Icon::Refresh)}</button>
                     </div>
                 </div>
             }
@@ -442,14 +444,19 @@ pub fn ObjectProps() -> impl IntoView {
         let mut sections = Vec::new();
         if has_rows(node.kind) {
             sections.extend([
-                (ObjectPage::Columns, "Columns", "s-columns"),
-                (ObjectPage::Indexes, "Indexes", "s-indexes"),
-                (ObjectPage::ForeignKeys, "Foreign keys", "s-foreign-keys"),
+                (ObjectPage::Columns, "Columns", "s-columns", Icon::Columns),
+                (ObjectPage::Indexes, "Indexes", "s-indexes", Icon::Search),
+                (
+                    ObjectPage::ForeignKeys,
+                    "Foreign keys",
+                    "s-foreign-keys",
+                    Icon::Link,
+                ),
             ]);
         }
         sections.extend([
-            (ObjectPage::Ddl, "DDL", "s-ddl"),
-            (ObjectPage::Info, "Info", "s-info"),
+            (ObjectPage::Ddl, "DDL", "s-ddl", Icon::ScrollText),
+            (ObjectPage::Info, "Info", "s-info", Icon::Info),
         ]);
         let got = {
             let tab = tab.clone();
@@ -464,12 +471,12 @@ pub fn ObjectProps() -> impl IntoView {
         Some(view! {
             <div class="object-props">
                 <nav class="props-nav" role="tablist" aria-orientation="vertical" aria-label="Properties">
-                    {sections.into_iter().map(|(p, label, class)| {
+                    {sections.into_iter().map(|(p, label, class, i)| {
                         let tab = tab.clone();
                         view! {
                             <button role="tab" class=class class:on=move || page.get() == p
                                 aria-selected=move || (page.get() == p).to_string()
-                                on:click=move |_| state.pages.update(|m| { m.insert(tab.clone(), p); })>{label}</button>
+                                on:click=move |_| state.pages.update(|m| { m.insert(tab.clone(), p); })>{icon(i)}{label}</button>
                         }
                     }).collect_view()}
                 </nav>

@@ -8,6 +8,7 @@
 //! Edits collect here, marked in the grid, and are saved together once the user has read the
 //! statements they become.
 
+use crate::icons::{Icon, icon};
 use crate::ipc;
 use crate::state::{Dialog, Output, ui};
 use leptos::prelude::*;
@@ -408,6 +409,15 @@ pub fn Results(
         result
             .get()
             .and_then(|r| statuses.with(|m| m.get(&r).cloned()))
+    });
+    // Whether the shown set has columns: a statement that only reports a count has none, and
+    // then the row panel, the chart and export have nothing to work with.
+    let has_columns = Memo::new(move |_| {
+        status.with(|st| {
+            st.as_ref()
+                .and_then(|st| st.sets.get(set.get()))
+                .is_some_and(|s| !s.columns.is_empty())
+        })
     });
     // The shown result, when its rows can be filtered and sorted on the server.
     let narrowed = out.narrowed;
@@ -1153,7 +1163,7 @@ pub fn Results(
                     <div class="notices">{s.notices.iter().map(|n| view! { <div>{n.message.clone()}</div> }).collect_view()}</div>
                 })}
             </div>
-            {move || panel.get().then(|| view! {
+            {move || (panel.get() && has_columns.get()).then(|| view! {
                 <aside class="row-panel" aria-label="Selected row">
                     <div class="row-panel-bar">
                         <strong>{move || selected.get().map_or("Row".to_owned(), |(r, _)| format!("Row {}", thousands(r + 1)))}</strong>
@@ -1268,7 +1278,7 @@ pub fn Results(
                     </select>
                 })}
                 {move || info.with(|i| i.as_ref().is_some_and(|i| i.table.is_some())).then(|| view! {
-                    <button class="btn small add-row" on:click=add_row>"Add row"</button>
+                    <button class="tool add-row" aria-label="Add row" title="Add a row" on:click=add_row>{icon(Icon::Plus)}</button>
                 })}
                 {move || info.with(|i| i.as_ref().and_then(|i| i.expiry)).map(|current| {
                     let label = move || match pending.with(|p| p.expire) {
@@ -1303,8 +1313,11 @@ pub fn Results(
                     row_selected.then(|| {
                         let deleting = selected.get().is_some_and(|(r, _)| pending.with(|p| p.deletes.contains(&r)));
                         view! {
-                            <button class="btn small" on:click=set_null disabled=move || !selected.get().is_some_and(|(_, c)| editable(c))>"Set NULL"</button>
-                            <button class="btn small delete-row" on:click=toggle_delete>{if deleting { "Keep row" } else { "Delete row" }}</button>
+                            <button class="tool set-null" aria-label="Set NULL" title="Set the cell to NULL" on:click=set_null disabled=move || !selected.get().is_some_and(|(_, c)| editable(c))>{icon(Icon::Ban)}</button>
+                            <button class="btn small tool delete-row" aria-label=if deleting { "Keep row" } else { "Delete row" }
+                                title=if deleting { "Keep the row" } else { "Delete the row when the changes are saved" }
+                                aria-pressed=deleting.to_string()
+                                on:click=toggle_delete>{icon(Icon::Trash)}</button>
                         }
                     })
                 }}
@@ -1316,20 +1329,32 @@ pub fn Results(
                         <button class="btn small primary" on:click=review>"Review changes"</button>
                     })
                 }}
-                {move || status.get().and_then(|st| st.sets.get(set.get()).map(|s| !s.columns.is_empty())).unwrap_or(false).then(|| view! {
-                    <button class="btn small chart-toggle" aria-pressed=move || out.chart_shown.get().to_string()
+                {move || has_columns.get().then(|| view! {
+                    <button class="tool chart-toggle" aria-label="Chart" aria-pressed=move || out.chart_shown.get().to_string()
                         title="Draw the rows as bars or lines in place of the grid"
-                        on:click=move |_| out.chart_shown.update(|c| *c = !*c)>"Chart"</button>
-                    <button class="btn small row-panel-toggle" aria-pressed=move || panel.get().to_string()
+                        on:click=move |_| out.chart_shown.update(|c| *c = !*c)>{icon(Icon::ChartColumn)}</button>
+                    <button class="tool row-panel-toggle" aria-label="Row panel" aria-pressed=move || panel.get().to_string()
                         title="Show the selected row beside the grid, one field per line (F7)"
-                        on:click=move |_| toggle_panel()>"Row panel"</button>
+                        on:click=move |_| toggle_panel()>{icon(Icon::PanelRight)}</button>
                 })}
-                {move || result.get().map(|_| view! {
-                    <span>"Export"</span>
-                    {ExportFormat::ALL.iter().map(|f| {
-                        let f = *f;
-                        view! { <button class="btn small" on:click=move |_| export(f)>{f.label()}</button> }
-                    }).collect_view()}
+                {move || result.get().filter(|_| has_columns.get()).map(|_| view! {
+                    <span class="export-as-wrap" title="Save every row of the result to a file">
+                        {icon(Icon::Download)}
+                        <select class="btn small export-as" aria-label="Export the rows as" on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            if let Some(f) = ExportFormat::ALL.iter().find(|f| f.label() == v) {
+                                export(*f);
+                            }
+                            // Back to the label, so the same format can be picked again.
+                            use wasm_bindgen::JsCast;
+                            if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok()) {
+                                el.set_selected_index(0);
+                            }
+                        }>
+                            <option selected disabled>"Export…"</option>
+                            {ExportFormat::ALL.iter().map(|f| view! { <option>{f.label()}</option> }).collect_view()}
+                        </select>
+                    </span>
                 })}
             </div>
         </section>

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod actions;
 mod app;
 mod chart;
 mod complete;
@@ -13,8 +14,10 @@ mod generate;
 mod grid;
 mod history;
 mod home;
+mod icons;
 mod import_rows;
 mod ipc;
+mod menubar;
 mod navigator;
 mod objects;
 mod overview;
@@ -26,6 +29,7 @@ mod sidebar;
 mod state;
 mod tabs;
 mod textedit;
+mod toolbar;
 mod tx;
 mod value;
 

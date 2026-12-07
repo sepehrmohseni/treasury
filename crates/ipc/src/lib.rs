@@ -23,10 +23,8 @@ pub enum Setting {
     RowLimit,
     /// System, light or dark.
     Theme,
-    /// Tips are shown.
-    Hints,
-    /// The first-run walkthrough was finished or skipped.
-    TutorialDone,
+    /// The navigator lists system schemas and databases, such as `pg_catalog`.
+    SystemObjects,
     /// Statements are recorded in the history.
     History,
     /// Treasury asks GitHub for a newer release at start and every few hours.
@@ -53,11 +51,10 @@ pub fn zoom_scale(percent: Option<u64>) -> Option<f64> {
 
 impl Setting {
     /// Every setting.
-    pub const ALL: [Setting; 10] = [
+    pub const ALL: [Setting; 9] = [
         Setting::RowLimit,
         Setting::Theme,
-        Setting::Hints,
-        Setting::TutorialDone,
+        Setting::SystemObjects,
         Setting::History,
         Setting::UpdateCheck,
         Setting::SideWidth,
@@ -71,8 +68,7 @@ impl Setting {
         match self {
             Setting::RowLimit => "row_limit",
             Setting::Theme => "theme",
-            Setting::Hints => "hints",
-            Setting::TutorialDone => "tutorial_done",
+            Setting::SystemObjects => "system_objects",
             Setting::History => "history",
             Setting::UpdateCheck => "update_check",
             Setting::SideWidth => "side_width",

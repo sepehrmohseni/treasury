@@ -35,7 +35,7 @@ pub enum Dialog {
     },
     /// An SSH host key seen for the first time.
     HostKey(HostKeyQuestion),
-    /// Theme, row limit, history, tips and the walkthrough.
+    /// Theme, size, rows, row limit, history, system objects and the version check.
     Settings,
     /// The version, the license, the author and the project's pages.
     About,
@@ -221,12 +221,19 @@ pub struct Script {
     pub limit: bool,
 }
 
-/// Something for the editor to do, asked for from outside it (the command palette).
+/// Something for the editor to do, asked for from outside it: the menu bar or the command
+/// palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorCommand {
+    /// Run the statement under the cursor.
+    Run,
     RunAll,
     Format,
     Explain,
+    /// Cancel what the tab runs.
+    Cancel,
+    /// Comment the selected lines out, or back in.
+    ToggleComment,
 }
 
 /// What the sidebar lists.
@@ -254,8 +261,12 @@ pub struct Ui {
     pub dialog: RwSignal<Dialog>,
     /// A message for the user that is not tied to a result.
     pub notice: RwSignal<Option<String>>,
-    pub hints: RwSignal<bool>,
-    pub tutorial_done: RwSignal<bool>,
+    /// Plain SELECTs get the row limit.
+    pub limit: RwSignal<bool>,
+    /// The navigator lists system schemas and databases, such as `pg_catalog`.
+    pub show_system: RwSignal<bool>,
+    /// The menu bar's menu open now, by its position.
+    pub menubar: RwSignal<Option<usize>>,
     /// Editor tabs of every connection, in strip order.
     pub tabs: RwSignal<Vec<Tab>>,
     /// The tabs kept by the app have been read.
@@ -343,8 +354,9 @@ impl Ui {
             failed: RwSignal::new(HashMap::new()),
             dialog: RwSignal::new(Dialog::None),
             notice: RwSignal::new(None),
-            hints: RwSignal::new(true),
-            tutorial_done: RwSignal::new(false),
+            limit: RwSignal::new(true),
+            show_system: RwSignal::new(false),
+            menubar: RwSignal::new(None),
             tabs: RwSignal::new(Vec::new()),
             tabs_loaded: RwSignal::new(false),
             tab_text: RwSignal::new(HashMap::new()),

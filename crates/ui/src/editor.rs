@@ -1,13 +1,14 @@
-//! The workspace for the open connection: toolbar, hints, the SQL editor and its results.
+//! The workspace for the open connection: the tab strip, the SQL editor with its toolbar down
+//! its left side, and its results.
 //!
 //! The editor is a transparent textarea over highlighted text; the highlighting comes from
 //! Treasury's own SQL tokenizer, so it reads a statement the way the guardrails do.
 
 use crate::complete;
 use crate::grid::Results;
-use crate::home::set_setting;
+use crate::icons::{Icon, icon};
 use crate::ipc;
-use crate::state::{Approved, Dialog, Narrowed, ui};
+use crate::state::{Approved, Dialog, EditorCommand, Narrowed, ui};
 use crate::tabs;
 use crate::textedit;
 use leptos::prelude::*;
@@ -18,31 +19,11 @@ use treasury_core::driver::SqlDialect;
 use treasury_core::exec::ExecutionStatus;
 use treasury_core::schema::{ObjectKind, ObjectNode};
 use treasury_core::scope::Scope;
-use treasury_ipc::{LiveView, Prepared};
+use treasury_ipc::Prepared;
 use treasury_sql::highlight::{SpanKind, highlight};
 use treasury_sql::narrow::Sort;
 use treasury_sql::{SqlAnalyzer, render};
 use wasm_bindgen::JsCast;
-
-/// Short tips, one shown at a time.
-const HINTS: &[&str] = &[
-    "Ctrl+Enter runs the statement under the cursor; select text to run just that.",
-    "Plain SELECTs get a 1,000-row limit. Untick \"Limit\" in the toolbar to read everything.",
-    "Production connections open read-only. \"Unlock writes\" lasts 15 minutes.",
-    "Right-click a connection in the navigator to edit it or open a SQL editor on it.",
-    "UPDATE and DELETE on shared databases show how many rows they change before they run.",
-    "Export streams straight to the file, so results larger than memory export fine.",
-    "Double-click a cell of a one-table result to edit it. Nothing is saved until you review the statements.",
-    "Double-click a table in the navigator to open it: Properties lists its columns, Data shows its rows.",
-    "On a table's Data page, type a condition such as id > 10 in the filter box, or click a column header to sort.",
-    "F7 shows the selected row beside the grid, one field per line.",
-    "Every tab keeps its text as you type, so it is still there after a restart.",
-    "Ctrl+S saves the tab as a query; saved queries are under Queries on the left.",
-    "History on the left lists what ran on this connection; search it, or click one to open it.",
-    "Shift+Ctrl+Enter runs every statement in the tab, one after another, each with its own result.",
-    "Table and column names are suggested as you type; Ctrl+Space shows them without typing.",
-    "Ctrl+K finds any connection, table, saved query or action by part of its name.",
-];
 
 pub fn dialect_of(engine: Engine) -> Option<SqlDialect> {
     Some(match engine {
@@ -907,8 +888,7 @@ fn caret(el: &web_sys::HtmlTextAreaElement) -> u32 {
 #[component]
 pub fn Workspace() -> impl IntoView {
     let state = ui();
-    let limit = RwSignal::new(true);
-    let hint = RwSignal::new((js_sys::Math::random() * HINTS.len() as f64) as usize % HINTS.len());
+    let limit = state.limit;
     let area = NodeRef::<leptos::html::Textarea>::new();
 
     let config = move || state.active_config();
@@ -1048,28 +1028,8 @@ pub fn Workspace() -> impl IntoView {
         }
     });
 
-    let toggle_writes = move |_| {
-        let Some(id) = state.active.get_untracked() else {
-            return;
-        };
-        let unlock = live().is_some_and(|l| l.read_only);
-        leptos::task::spawn_local(async move {
-            let cmd = if unlock {
-                "unlock_writes"
-            } else {
-                "lock_writes"
-            };
-            match ipc::call::<_, LiveView>(cmd, &serde_json::json!({ "id": id })).await {
-                Ok(l) => state.live.update(|m| {
-                    m.insert(id, l);
-                }),
-                Err(e) => state.notice.set(Some(e.to_string())),
-            }
-        });
-    };
-
     // Cancels the statement running in the tab, and what a script would run after it.
-    let cancel = move |_| {
+    let cancel = move || {
         if let Some(id) = state.current_untracked() {
             stop_script(&id);
         }
@@ -1256,16 +1216,26 @@ pub fn Workspace() -> impl IntoView {
             y,
         }));
     };
-    // What the command palette asks the editor to do.
+    let toggle_comment = move || match lang() {
+        Lang::Sql(_) => edit_lines(|t, s, e| textedit::toggle_comment(t, s, e, "--")),
+        Lang::Lines => edit_lines(|t, s, e| textedit::toggle_comment(t, s, e, "#")),
+        Lang::Json => state.notice.set(Some(
+            "MongoDB commands are JSON, which has no comments.".into(),
+        )),
+    };
+    // What the menu bar and the command palette ask the editor to do.
     Effect::new(move |_| {
         let Some(command) = state.command.get() else {
             return;
         };
         state.command.set(None);
         request_animation_frame(move || match command {
-            crate::state::EditorCommand::RunAll => run_everything(),
-            crate::state::EditorCommand::Format => format_text(),
-            crate::state::EditorCommand::Explain => explain_current(),
+            EditorCommand::Run => run_current(),
+            EditorCommand::RunAll => run_everything(),
+            EditorCommand::Format => format_text(),
+            EditorCommand::Explain => explain_current(),
+            EditorCommand::Cancel => cancel(),
+            EditorCommand::ToggleComment => toggle_comment(),
         });
     });
 
@@ -1309,66 +1279,44 @@ pub fn Workspace() -> impl IntoView {
             class:object-mode=move || object_mode.get()
             class:production-strip=move || config().is_some_and(|c| c.environment == Environment::Production)
         >
-            <div>
-                <div class="toolbar">
-                    <span class="title" hidden=move || !object_mode.get()>{move || config().map(|c| c.name).unwrap_or_default()}</span>
-                    <crate::pickers::Pickers />
-                    {move || config().filter(|c| c.environment == Environment::Production).map(|_| view! {
-                        <span class="badge" style:color="var(--red)" style:border-color="var(--red)">"Production"</span>
-                    })}
-                    {move || live().map(|l| if l.read_only {
-                        view! { <span class="badge ro">"Read-only"</span> }.into_any()
-                    } else {
-                        view! { <span class="badge rw">{match l.unlocked_secs {
-                            Some(s) => format!("Writes unlocked, {} min left", s.div_ceil(60)),
-                            None => "Writes allowed".to_owned(),
-                        }}</span> }.into_any()
-                    })}
-                    <crate::tx::TxControls />
-                    <span class="spacer"></span>
-                    <label class="detail" hidden=move || object_mode.get()><input type="checkbox" prop:checked=move || limit.get()
-                        on:change=move |ev| limit.set(event_target_checked(&ev)) />" Limit"</label>
-                    {move || live().filter(|_| config().is_some_and(|c| c.read_only || c.environment == Environment::Production)).map(|l| view! {
-                        <button class="btn small" on:click=toggle_writes>
-                            {if l.read_only { "Unlock writes" } else { "Lock writes" }}
-                        </button>
-                    })}
-                    <button class="btn small format" hidden=move || object_mode.get() on:click=move |_| format_text()
-                        disabled=move || current().is_none() title="Shift+Alt+F">"Format"</button>
-                    <button class="btn small save-query" hidden=move || object_mode.get() on:click=move |_| tabs::save_current()
-                        disabled=move || current().is_none() title="Ctrl+S">"Save query"</button>
-                    <button class="btn small" on:click=cancel
-                        disabled=move || output().is_none_or(|o| o.results.with(Vec::is_empty))>"Cancel"</button>
-                    <button class="btn small explain" hidden=move || object_mode.get() on:click=move |_| explain_current()
-                        disabled=move || !live().is_some_and(|l| l.capabilities.explain.is_some())
-                        title=move || match live() {
-                            None => "Connect first",
-                            Some(l) if l.capabilities.explain.is_none() => "This connection cannot show query plans",
-                            Some(_) => "How the server runs the statement under the cursor (Shift+Ctrl+E)",
-                        }>"Explain"</button>
-                    <button class="btn small run-all" hidden=move || object_mode.get() on:click=move |_| run_everything()
-                        disabled=move || live().is_none()
-                        title=move || if live().is_some() { "Shift+Ctrl+Enter" } else { "Connect first" }>"Run all"</button>
-                    <button class="btn small primary" hidden=move || object_mode.get() on:click=move |_| run_current()
-                        disabled=move || live().is_none()
-                        title=move || if live().is_some() { "Ctrl+Enter" } else { "Connect first" }>"Run"</button>
-                </div>
-                <ConnectionBanner />
-                <Show when=move || state.hints.get()>
-                    <div class="hint" role="note">
-                        <span>{move || HINTS[hint.get()]}</span>
-                        <span class="push">
-                            <button class="btn small" on:click=move |_| hint.update(|h| *h = (*h + 1) % HINTS.len())>"Next tip"</button>
-                            <button class="btn small no-tips" on:click=move |_| {
-                                state.hints.set(false);
-                                set_setting(treasury_ipc::Setting::Hints, serde_json::Value::Bool(false));
-                            }>"Don't show tips"</button>
-                        </span>
-                    </div>
-                </Show>
+            <div class="workspace-head">
                 <TabStrip />
+                <ConnectionBanner />
             </div>
-            <div class="editor" hidden=move || object_mode.get()>
+            <div class="editor-area" hidden=move || object_mode.get()>
+            <div class="toolbar editor-tools" role="toolbar" aria-label="SQL editor" aria-orientation="vertical">
+                <button class="tool btn primary run" aria-label="Execute statement" disabled=move || live().is_none()
+                    title=move || if live().is_some() { "Execute the statement under the cursor (Ctrl+Enter)" } else { "Connect first" }
+                    on:click=move |_| run_current()>{icon(Icon::Play)}</button>
+                <button class="tool run-all" aria-label="Execute script" disabled=move || live().is_none()
+                    title=move || if live().is_some() { "Execute every statement, one after another (Shift+Ctrl+Enter)" } else { "Connect first" }
+                    on:click=move |_| run_everything()>{icon(Icon::FastForward)}</button>
+                <button class="tool explain" aria-label="Explain execution plan"
+                    disabled=move || !live().is_some_and(|l| l.capabilities.explain.is_some())
+                    title=move || match live() {
+                        None => "Connect first",
+                        Some(l) if l.capabilities.explain.is_none() => "This connection cannot show query plans",
+                        Some(_) => "How the server runs the statement under the cursor (Shift+Ctrl+E)",
+                    }
+                    on:click=move |_| explain_current()>{icon(Icon::ScanSearch)}</button>
+                <button class="tool cancel" aria-label="Cancel" title="Cancel the statement that runs"
+                    disabled=move || output().is_none_or(|o| o.results.with(Vec::is_empty))
+                    on:click=move |_| cancel()>{icon(Icon::Square)}</button>
+                <span class="tool-sep" role="separator"></span>
+                <button class="tool format" aria-label="Format SQL" title="Format the statement or the selection (Shift+Alt+F)"
+                    disabled=move || current().is_none() on:click=move |_| format_text()>{icon(Icon::TextAlignStart)}</button>
+                <button class="tool save-query" aria-label="Save query" title="Save the tab as a query (Ctrl+S)"
+                    disabled=move || current().is_none() on:click=move |_| tabs::save_current()>{icon(Icon::Save)}</button>
+                <span class="spacer"></span>
+                <button class="tool limit" aria-label="Limit plain SELECTs" aria-pressed=move || limit.get().to_string()
+                    title=move || if limit.get() {
+                        "Plain SELECTs read at most the row limit of Settings. Click to read every row."
+                    } else {
+                        "Plain SELECTs read every row. Click to read at most the row limit of Settings."
+                    }
+                    on:click=move |_| limit.update(|l| *l = !*l)>{icon(Icon::ListEnd)}</button>
+            </div>
+            <div class="editor">
                 <pre aria-hidden="true">{move || highlighted(dialect(), &text())}</pre>
                 <div class="caret-probe" node_ref=probe aria-hidden="true"></div>
                 {move || popup.get().map(|p| view! {
@@ -1456,11 +1404,7 @@ pub fn Workspace() -> impl IntoView {
                         let plain = !ctrl && !ev.alt_key();
                         if ctrl && !ev.alt_key() && (ev.key() == "/" || ev.code() == "Slash") {
                             ev.prevent_default();
-                            match lang() {
-                                Lang::Sql(_) => edit_lines(|t, s, e| textedit::toggle_comment(t, s, e, "--")),
-                                Lang::Lines => edit_lines(|t, s, e| textedit::toggle_comment(t, s, e, "#")),
-                                Lang::Json => state.notice.set(Some("MongoDB commands are JSON, which has no comments.".into())),
-                            }
+                            toggle_comment();
                             return;
                         }
                         if plain && is_tab(&ev) && !tab_leaves {
@@ -1500,6 +1444,7 @@ pub fn Workspace() -> impl IntoView {
                         }
                     }
                 ></textarea>
+            </div>
             </div>
             <crate::objects::ObjectHeader />
             <div class="panes" hidden=move || object_mode.get() && !data_page()>
@@ -1718,14 +1663,15 @@ fn TabStrip() -> impl IntoView {
                         let id = id.clone();
                         move || mixed.get().then(|| connection_of(&id)).flatten()
                     };
-                    let object = state.tab(&id).is_some_and(|t| t.object.is_some());
+                    let kind = state.tab(&id).and_then(|t| t.object.map(|o| o.kind));
+                    let object = kind.is_some();
                     view! {
                         <div class="etab" class:object=object class:on=move || state.current().as_ref() == Some(&on)>
                             <button class="etab-title" role="tab"
                                 aria-selected=move || (state.current().as_ref() == Some(&id)).to_string()
                                 title=hover
                                 on:click=move |_| tabs::show(show.clone())>
-                                {object.then(|| view! { <span class="etab-kind" aria-hidden="true">"▦"</span> })}
+                                <span class="etab-kind">{icon(kind.map_or(Icon::FileCode, Icon::of))}</span>
                                 {move || conn_name().map(|c| view! { <span class="etab-conn">{format!("{c} / ")}</span> })}
                                 {title}
                                 <Show when=changed.clone()>
@@ -1733,13 +1679,13 @@ fn TabStrip() -> impl IntoView {
                                 </Show>
                             </button>
                             <button class="etab-close" aria-label=move || format!("Close {}", label())
-                                on:click=move |_| tabs::request_close(close.clone())>"×"</button>
+                                on:click=move |_| tabs::request_close(close.clone())>{icon(Icon::X)}</button>
                         </div>
                     }
                 }
             />
           </div>
-            <button class="etab-new" aria-label="New tab" title="New tab" on:click=move |_| tabs::new_tab()>"+"</button>
+            <button class="etab-new" aria-label="New SQL editor" title="New SQL editor (Ctrl+])" on:click=move |_| tabs::new_tab()>{icon(Icon::Plus)}</button>
             <crate::pickers::TabList />
         </div>
     }

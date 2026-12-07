@@ -1,20 +1,11 @@
-//! What the window shows with no connection open: the two ways to start, and a short walkthrough
-//! the first time, which can be put away for good.
+//! What the workspace shows with no connection open: the two ways to start on the first run,
+//! and afterwards the shortcuts that get anywhere from here.
 
 use crate::ipc;
 use crate::sidebar::{add_connection, import_connections};
-use crate::state::ui;
+use crate::state::{Dialog, ui};
 use leptos::prelude::*;
 use treasury_ipc::Setting;
-
-/// The walkthrough steps: short, in the order a first session goes.
-const STEPS: &[&str] = &[
-    "Add a connection, or import the ones you have in another client: DBeaver, Beekeeper Studio, pgAdmin, DataGrip or MongoDB Compass.",
-    "Open it in the navigator on the left and expand it to see its databases, schemas and tables. Production connections open read-only and are marked in red.",
-    "Write a statement and press Ctrl+Enter to run the one under the cursor. Plain SELECTs get a 1,000-row limit.",
-    "Before an UPDATE or DELETE runs on a shared database, Treasury shows how many rows it changes.",
-    "Export a result from the bar under the grid, or double-click a cell of a one-table result to edit it.",
-];
 
 /// Saves setting `key`; if that fails, the status bar says so.
 pub fn set_setting(key: Setting, value: serde_json::Value) {
@@ -42,31 +33,39 @@ pub async fn setting(key: Setting) -> Option<serde_json::Value> {
 #[component]
 pub fn Home() -> impl IntoView {
     let state = ui();
+    let first_run = move || state.connections.with(Vec::is_empty);
+    let shortcut = |label: &'static str, keys: &'static str, class: &'static str, run: fn()| {
+        view! {
+            <li>
+                <button class=format!("home-link {class}") on:click=move |_| run()>{label}</button>
+                <kbd>{keys}</kbd>
+            </li>
+        }
+    };
     view! {
         <main class="home-pane">
-            <div class="home">
-                <Show when=move || state.connections.with(Vec::is_empty) fallback=|| view! {
+            <Show when=first_run fallback=move || view! {
+                <div class="home">
                     <h1>"Open a connection"</h1>
-                    <p>"Click a connection on the left. Its databases, schemas and tables open under it, and the editor opens here: write a statement and press Run, or Ctrl+Enter. Double-click a table to see its rows."</p>
-                }>
-                    <h1>"Connect to a database"</h1>
-                </Show>
-                <p>"Treasury opens PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey. Passwords go to your system keychain, never to a settings file."</p>
-                <div class="actions">
-                    <button class="btn primary" on:click=move |_| add_connection()>"Add connection"</button>
-                    <button class="btn" on:click=move |_| import_connections()>"Import connections"</button>
+                    <p>"Click a connection on the left to open it. Its databases, schemas and tables open under it, and a SQL editor opens here."</p>
+                    <ul class="home-keys">
+                        {shortcut("New connection", "Ctrl+Shift+N", "h-new", add_connection)}
+                        {shortcut("Go to anything", "Ctrl+K", "h-goto", || ui().dialog.set(Dialog::Palette))}
+                        {shortcut("Keyboard shortcuts", "F1", "h-keys", || ui().dialog.set(Dialog::Shortcuts))}
+                        {shortcut("Menu bar", "F10", "h-menu", crate::menubar::focus_bar)}
+                    </ul>
                 </div>
-                <Show when=move || !state.tutorial_done.get()>
-                    <section class="tour" aria-labelledby="tour-title">
-                        <strong id="tour-title">"Your first five minutes"</strong>
-                        <ol>{STEPS.iter().map(|s| view! { <li>{*s}</li> }).collect_view()}</ol>
-                        <button class="btn small hide-tour" on:click=move |_| {
-                            state.tutorial_done.set(true);
-                            set_setting(Setting::TutorialDone, serde_json::Value::Bool(true));
-                        }>"Got it, hide this"</button>
-                    </section>
-                </Show>
-            </div>
+            }>
+                <div class="home first-run">
+                    <img src="icon.svg" alt="" class="home-mark" />
+                    <h1>"Connect to a database"</h1>
+                    <p>"Treasury opens PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey. Passwords go to your system keychain, never to a settings file."</p>
+                    <div class="actions">
+                        <button class="btn primary" on:click=move |_| add_connection()>"Add connection"</button>
+                        <button class="btn" on:click=move |_| import_connections()>"Import connections"</button>
+                    </div>
+                </div>
+            </Show>
         </main>
     }
 }

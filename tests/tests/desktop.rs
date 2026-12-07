@@ -30,7 +30,7 @@ mod desktop {
         let editor = s.wait(".editor textarea", 10);
         s.clear(&editor);
         s.keys(&editor, sql);
-        s.click_css(".toolbar .btn.primary");
+        s.click_css(".editor-tools .run");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -99,20 +99,20 @@ mod desktop {
             }
         };
 
-        // First launch: the walkthrough is there, and the newer version is offered.
+        // First launch: the two ways in, and the newer version is offered.
         s.wait_text(".home h1", "Connect to a database", 60);
         // The page's own script ran (the content security policy allows it) and saw no errors.
         assert_eq!(
             s.script("return window.__startupErrors"),
             serde_json::json!([])
         );
-        s.wait_text(".tour", "Your first five minutes", 10);
         s.wait_text(".statusbar .update", "Treasury 99.0.0 is available", 30);
+        // The menu bar and the main toolbar are there from the start.
+        s.wait_text(".menubar", "SQL Editor", 10);
+        s.wait(".main-toolbar .tb-new-connection", 10);
         shot("1-home");
         s.click_css(".statusbar .update .btn:not(.primary)");
         assert!(s.find(".statusbar .update").is_none());
-        s.click_css(".tour .hide-tour");
-        assert!(s.find(".tour").is_none());
 
         // A connection from a connection string.
         s.click_css(".home .actions .btn.primary");
@@ -139,11 +139,51 @@ mod desktop {
         );
         s.wait_text(&shown(".grid .message"), "3 rows changed", 30);
 
-        run(&s, "SELECT id, name FROM smoke ORDER BY id");
+        // The SQL Editor menu runs the statement under the cursor, as Ctrl+Enter does.
+        let editor = s.wait(".editor textarea", 10);
+        s.clear(&editor);
+        s.keys(&editor, "SELECT id, name FROM smoke ORDER BY id");
+        s.click_css(".menubar .menu-title[data-menu='3']");
+        s.wait_text(".menu-pop", "Execute statement", 10);
+        shot("2b-menu");
+        s.click_css(".menu-pop .m-run");
+        assert!(s.find(".menu-pop").is_none());
         let grid = s.wait_text(&shown(".grid table"), "two", 30);
         assert!(grid.contains("one") && grid.contains("NULL"), "{grid}");
         s.wait_text(&shown(".result-foot"), "3 rows", 10);
         shot("3-grid");
+
+        // In the smallest window the app allows, the menus, the toolbar, the editor, its
+        // results and the status bar all stay in view, and nothing scrolls sideways.
+        let (width, height) = s.window_size();
+        s.resize(880, 560);
+        s.wait_script(
+            "return window.innerWidth <= 900 && window.innerHeight <= 580",
+            10,
+        );
+        shot("3c-small-window");
+        assert_eq!(
+            s.script(
+                "const box = (css) => document.querySelector(css).getBoundingClientRect(); \
+                 const tools = [...document.querySelectorAll('.main-toolbar > *')]; \
+                 const run = box('.editor-tools .run'); \
+                 const body = [...document.querySelectorAll('.result-body')] \
+                     .find((b) => b.offsetParent !== null).getBoundingClientRect(); \
+                 return [box('.menubar').height <= 30, \
+                         tools.every((t) => t.getBoundingClientRect().right <= window.innerWidth), \
+                         run.bottom <= box('.editor-area').bottom, \
+                         box('.editor').height >= 100, \
+                         body.height >= 90, \
+                         box('.statusbar').bottom <= window.innerHeight, \
+                         document.documentElement.scrollWidth <= window.innerWidth]"
+            ),
+            serde_json::json!([true, true, true, true, true, true, true])
+        );
+        s.resize(width, height);
+        s.wait_script(
+            "return window.innerWidth > 900 && window.innerHeight > 580",
+            10,
+        );
 
         // Editing in place: change a cell, mark a row for deletion, read the statements, save.
         s.wait_text(&shown(".result-foot .edit-state"), "can be edited", 30);
@@ -160,7 +200,7 @@ mod desktop {
         s.keys(&input, &key::ENTER.to_string());
         s.wait_text(&shown(".result-foot .pending"), "1 change", 10);
         s.click_css(&cell(3, 1));
-        s.click_css(&shown(".result-foot .btn.delete-row"));
+        s.click_css(&shown(".result-foot .delete-row"));
         s.wait_text(&shown(".result-foot .pending"), "2 changes", 10);
         shot("4-edits");
         s.click_css(&shown(".result-foot .btn.primary"));
@@ -254,6 +294,16 @@ mod desktop {
         // The navigator: the connection is a node of the tree, expanded once it opened, with
         // its schemas and their objects under it.
         s.wait(".navigator .item.connection.active[aria-expanded=true]", 10);
+        s.wait_item(".tree .item", "public", 10);
+        // The server's own schemas stay out of the way until they are asked for.
+        assert!(!s.page_text().contains("pg_catalog"));
+        s.click_css(".nav-tools .nav-system");
+        s.wait_item(".tree .item", "pg_catalog", 10);
+        s.click_css(".nav-tools .nav-system");
+        s.wait_script(
+            "return ![...document.querySelectorAll('.tree .item')].some(e => e.innerText.includes('pg_catalog'))",
+            10,
+        );
         s.click(&s.wait_item(".tree .item", "public", 10));
         s.click(&s.wait_item(".tree .item", "Tables", 10));
         let table = s.wait_item(".tree .item", "smoke", 10);
@@ -825,6 +875,14 @@ mod desktop {
         // The grid comes back as it was.
         s.click_css(&shown(".result-foot .chart-toggle"));
         s.wait_text(&cell(1, 1), "item 1", 10);
+        // A click on a cell shows its row in the row panel; this is also the project site's
+        // picture of the window.
+        s.click_css(".side-views .view-connections");
+        s.wait_item(".tree .item", "Tables", 30);
+        s.click(&s.wait(&cell(3, 2), 10));
+        let row = s.wait_text(&shown(".row-panel"), "item 3", 10);
+        assert!(row.contains("4.5"), "{row}");
+        shot("site");
 
         // Completion: a table after FROM, then a column of the table the statement names.
         s.clear(&editor);
@@ -874,7 +932,7 @@ mod desktop {
 
         // A production connection opens read-only, refuses writes until they are unlocked, and
         // then wants its name typed for a DELETE without WHERE.
-        s.click_css(".side-actions .btn.primary");
+        s.click_css(".nav-tools .nav-new");
         let uri = s.wait("#cf-uri", 10);
         s.keys(
             &uri,
@@ -919,7 +977,7 @@ mod desktop {
 
         // An SSH tunnel set up in the form, to the database as the SSH host reaches it; the
         // host key is trusted when asked.
-        s.click_css(".side-actions .btn.primary");
+        s.click_css(".nav-tools .nav-new");
         let uri = s.wait("#cf-uri", 10);
         s.keys(
             &uri,
@@ -975,7 +1033,7 @@ mod desktop {
         s.wait(".list .item.active .link-open", 10);
 
         // A connection that cannot be opened says why, where the work is, with what to do next.
-        s.click_css(".side-actions .btn.primary");
+        s.click_css(".nav-tools .nav-new");
         s.keys(
             &s.wait("#cf-uri", 10),
             &format!("postgres://postgres:{PASSWORD}@127.0.0.1:1/treasury?sslmode=disable"),
@@ -989,7 +1047,7 @@ mod desktop {
         s.wait_text(".list .conn-state.failed", "Could not connect", 10);
         s.wait(".list .item.active .link-failed", 10);
         assert_eq!(
-            s.script("return document.querySelector('.toolbar .btn.primary').disabled"),
+            s.script("return document.querySelector('.editor-tools .run').disabled"),
             serde_json::json!(true)
         );
         shot("19-failed");
@@ -1069,7 +1127,7 @@ mod desktop {
             10,
         );
         // Redis: commands one per line, and keys grouped by ":" in the tree.
-        s.click_css(".side-actions .btn.primary");
+        s.click_css(".nav-tools .nav-new");
         s.keys(
             &s.wait("#cf-uri", 10),
             &format!("redis://default:{PASSWORD}@{redis_host}:{redis_port}/0"),
@@ -1147,7 +1205,7 @@ mod desktop {
         shot("19b-redis-expiry");
 
         // A cluster is set up by its nodes, and the form keeps them.
-        s.click_css(".side-actions .btn.primary");
+        s.click_css(".nav-tools .nav-new");
         let change = |css: &str, value: &str| {
             s.script_on(
                 &s.wait(css, 10),
@@ -1209,14 +1267,12 @@ mod desktop {
         );
         s.wait_text(".tab-strip .etab.on", "smoke / Query", 10);
         s.wait_text(".editor pre", "SELECT 'moved'", 10);
-        s.click_css(".toolbar .btn.primary");
+        s.click_css(".editor-tools .run");
         s.wait_text(&shown(".grid table"), "moved", 30);
         s.click(&s.wait_item(".tab-strip .etab-title", "smoke-prod / Query 1", 10));
         s.wait_text(".toolbar .conn-picker", "smoke-prod", 30);
 
-        // Tips can be put away; Settings switches the theme and brings the walkthrough back.
-        s.click_css(".hint .no-tips");
-        assert!(s.find(".hint").is_none());
+        // Settings switches the theme.
         // The sidebar keeps the width it is dragged to.
         s.script_on(
             &s.wait(".side-resize", 10),
@@ -1229,7 +1285,7 @@ mod desktop {
             10,
         );
         let wide = s.script("return window.innerWidth").as_f64().unwrap();
-        s.click_css(".brand .settings");
+        s.click_css(".main-toolbar .settings");
         let theme = s.wait("#st-theme", 10);
         // The check for a new version can be turned off, and stays off.
         s.click_css("#st-update");
@@ -1261,7 +1317,7 @@ mod desktop {
         );
         // Controls take the theme's colours too, not the system's white.
         s.wait_script(
-            "return getComputedStyle(document.querySelector('.brand .settings')).backgroundColor \
+            "return getComputedStyle(document.querySelector('#nav-filter')).backgroundColor \
              !== 'rgb(255, 255, 255)'",
             10,
         );
@@ -1299,7 +1355,7 @@ mod desktop {
         s.keys(&filter, "prod");
         s.keys(&filter, &key::ENTER.to_string());
         s.wait_text(".tab-strip .etab.on", "smoke-prod / Query 1", 10);
-        s.click_css(".brand .settings");
+        s.click_css(".main-toolbar .settings");
         s.wait("#st-theme", 10);
         // "Check now" asks again whenever you like, says what it found and offers the update,
         // which shows in the status bar again although "Not now" put it away at start.
@@ -1325,7 +1381,7 @@ mod desktop {
         s.wait_script("return !document.querySelector('.dialog.about')", 10);
         // Size draws the whole window larger. WebDriver's clicks miss on a zoomed page, so
         // while it is on, the test clicks through scripts.
-        s.click_css(".brand .settings");
+        s.click_css(".main-toolbar .settings");
         // Settings has read what is stored once the update check, read last, shows as off.
         s.wait_script(
             "return document.querySelector('#st-update')?.checked === false",
@@ -1337,10 +1393,10 @@ mod desktop {
         let press = |css: &str| {
             s.script_on(&s.wait(css, 10), "arguments[0].click()");
         };
-        press(".brand .settings");
-        s.wait("#st-theme", 10);
-        press(".dialog .walkthrough");
-        s.wait_text(".tour", "Your first five minutes", 10);
+        press(".main-toolbar .settings");
+        s.wait("#st-system", 10);
+        press(".dialog footer .btn:not(.primary):not(.about)");
+        s.wait_script("return !document.querySelector('#st-system')", 10);
 
         // After a restart: the password came back from the keychain, and the tabs with their
         // text, the saved query and the draft among them.
@@ -1361,7 +1417,10 @@ mod desktop {
         // The size came back with the window; it is set back to 100% before the test clicks
         // again.
         s.wait_script(&format!("return window.innerWidth < {wide} * 0.9"), 10);
-        s.script_on(&s.wait(".brand .settings", 10), "arguments[0].click()");
+        s.script_on(
+            &s.wait(".main-toolbar .settings", 10),
+            "arguments[0].click()",
+        );
         s.wait_script(
             "return document.querySelector('#st-update')?.checked === false \
              && document.querySelector('#st-zoom').value === '125'",
@@ -1401,7 +1460,7 @@ mod desktop {
             "return document.documentElement.dataset.density === 'compact'",
             10,
         );
-        s.click_css(".brand .settings");
+        s.click_css(".main-toolbar .settings");
         s.wait("#st-theme", 10);
         s.wait_script(
             "return document.querySelector('#st-update').checked === false \

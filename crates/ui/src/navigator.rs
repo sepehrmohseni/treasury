@@ -2,6 +2,7 @@
 //! opens it and lists its databases, schemas and objects; several can be open at once. A
 //! double-click opens a table's editor, a right-click shows what can be done with a node.
 
+use crate::icons::{Icon, icon};
 use crate::ipc;
 use crate::sidebar::{
     Link, add_connection, connect, env_class, env_label, import_connections, link_of, open,
@@ -10,7 +11,7 @@ use crate::state::{Dialog, Menu, MenuTarget, ObjectPage, ui};
 use crate::tabs;
 use leptos::prelude::*;
 use std::collections::HashSet;
-use treasury_core::config::{ConnectionConfig, ConnectionId, Family};
+use treasury_core::config::{ConnectionConfig, ConnectionId, Engine, Family};
 use treasury_core::schema::{ChildPage, ChildQuery, ObjectKind, ObjectNode, ObjectPath};
 use treasury_ipc::ConnectionView;
 use wasm_bindgen::JsCast;
@@ -54,6 +55,54 @@ pub fn first_page(kind: ObjectKind) -> ObjectPage {
     }
 }
 
+/// Schemas and databases the server keeps for itself, hidden in the navigator unless Window >
+/// Show system objects is ticked.
+pub fn is_system(engine: Engine, node: &ObjectNode) -> bool {
+    let name = node.name.as_str();
+    let mysql = |n: &str| {
+        matches!(
+            n,
+            "information_schema" | "mysql" | "performance_schema" | "sys"
+        )
+    };
+    match (node.kind, engine) {
+        (ObjectKind::Schema, Engine::Postgres) => {
+            matches!(name, "pg_catalog" | "information_schema")
+                || name.starts_with("pg_toast")
+                || name.starts_with("pg_temp_")
+        }
+        (ObjectKind::Database, Engine::Postgres) => matches!(name, "template0" | "template1"),
+        (ObjectKind::Schema | ObjectKind::Database, Engine::MySql | Engine::MariaDb) => mysql(name),
+        (ObjectKind::Schema, Engine::SqlServer) => {
+            matches!(name, "sys" | "INFORMATION_SCHEMA" | "guest") || name.starts_with("db_")
+        }
+        (ObjectKind::Database, Engine::SqlServer) => matches!(name, "model" | "msdb" | "tempdb"),
+        (ObjectKind::Database, Engine::MongoDb) => matches!(name, "admin" | "config" | "local"),
+        (ObjectKind::Keyspace, Engine::Cassandra | Engine::ScyllaDb) => name.starts_with("system"),
+        _ => false,
+    }
+}
+
+/// The nodes of one level as the navigator lists them: without system objects unless they are
+/// asked for, and with schemas and databases before folders such as "Extensions".
+pub fn listed(engine: Option<Engine>, show_system: bool, nodes: &[ObjectNode]) -> Vec<ObjectNode> {
+    let mut list: Vec<ObjectNode> = nodes
+        .iter()
+        .filter(|n| show_system || engine.is_none_or(|e| !is_system(e, n)))
+        .cloned()
+        .collect();
+    let containers = |k: ObjectKind| {
+        matches!(
+            k,
+            ObjectKind::Database | ObjectKind::Catalog | ObjectKind::Schema | ObjectKind::Keyspace
+        )
+    };
+    if list.iter().any(|n| containers(n.kind)) {
+        list.sort_by_key(|n| n.kind == ObjectKind::Group);
+    }
+    list
+}
+
 /// Rows can be imported into the tables of connection `id`: an open SQL connection that can
 /// write rows in a transaction.
 fn can_import(id: &ConnectionId) -> bool {
@@ -91,7 +140,7 @@ fn toggle(id: &ConnectionId) {
 
 /// Closes connection `id`, asking first what becomes of a transaction left open. Its tabs
 /// stay, to run on it again once it is opened.
-fn disconnect(id: ConnectionId) {
+pub fn disconnect(id: ConnectionId) {
     crate::tx::disconnect_asking(id, disconnect_now);
 }
 
@@ -173,21 +222,28 @@ pub fn Navigator() -> impl IntoView {
     };
     let selected_connection = move || state.selected.get().map(|(c, _)| c);
     view! {
-        <div class="side-actions nav-tools" role="toolbar" aria-label="Navigator">
-            <button class="btn small primary" title="Add a connection" on:click=move |_| add_connection()>"New"</button>
-            <button class="btn small" title="Import connections from a file" on:click=move |_| import_connections()>"Import"</button>
+        <div class="nav-tools" role="toolbar" aria-label="Navigator">
+            <button class="tool nav-new" aria-label="New connection" title="New connection (Ctrl+Shift+N)" on:click=move |_| add_connection()>
+                <span class="icon-stack">{icon(Icon::Database)}<span class="icon-badge">{icon(Icon::Plus)}</span></span>
+            </button>
+            <button class="tool nav-import" aria-label="Import connections" title="Import connections from a file" on:click=move |_| import_connections()>{icon(Icon::Upload)}</button>
             <span class="push"></span>
-            <button class="btn small nav-refresh" title="Read the selected connection's objects again"
+            <button class="tool nav-refresh" aria-label="Refresh" title="Read the selected connection's objects again"
                 disabled=move || selected_connection().is_none_or(|c| link_of(&c) != Link::Open)
-                on:click=move |_| if let Some(c) = selected_connection() { refresh(&c) }>"Refresh"</button>
-            <button class="btn small nav-collapse" title="Collapse every connection"
+                on:click=move |_| if let Some(c) = selected_connection() { refresh(&c) }>{icon(Icon::Refresh)}</button>
+            <button class="tool nav-system" aria-label="Show system objects"
+                title=move || if state.show_system.get() { "Hide system schemas and databases" } else { "Show system schemas and databases, such as pg_catalog" }
+                aria-pressed=move || state.show_system.get().to_string()
+                on:click=move |_| crate::actions::toggle_system_objects()>{icon(Icon::Eye)}</button>
+            <button class="tool nav-collapse" aria-label="Collapse all" title="Collapse every connection"
                 on:click=move |_| {
                     state.expanded.set(HashSet::new());
                     state.open_nodes.set(HashSet::new());
-                }>"Collapse"</button>
+                }>{icon(Icon::ChevronsDownUp)}</button>
         </div>
         <div class="nav-filter">
-            <input id="nav-filter" type="search" placeholder="Filter connections" aria-label="Filter connections"
+            {icon(Icon::Funnel)}
+            <input id="nav-filter" type="search" placeholder="Filter connections by name" aria-label="Filter connections"
                 prop:value=move || state.nav_filter.get()
                 on:input=move |ev| state.nav_filter.set(event_target_value(&ev)) />
         </div>
@@ -246,15 +302,18 @@ fn ConnectionNode(view: ConnectionView) -> impl IntoView {
             }
             on:contextmenu=move |ev| show_menu(&ev, MenuTarget::Connection(menu_id.clone()))
         >
-            <span class="twisty" on:click=move |ev| {
+            <span class="twisty" class:open=move || expanded.get() on:click=move |ev| {
                 ev.stop_propagation();
                 state.selected.set(Some((twisty_id.clone(), ObjectPath::root())));
                 toggle(&twisty_id);
-            }>{move || if expanded.get() { "▾" } else { "▸" }}</span>
-            {move || {
-                let (class, label) = link.get().marker();
-                view! { <span class=class title=label><span class="visually-hidden">{label}</span></span> }
-            }}
+            }>{icon(Icon::ChevronRight)}</span>
+            <span class="engine" title=crate::toolbar::engine_name(config.engine)>
+                {crate::toolbar::engine_mark(config.engine)}
+                {move || {
+                    let (class, label) = link.get().marker();
+                    view! { <span class=class title=label><span class="visually-hidden">{label}</span></span> }
+                }}
+            </span>
             <span class="name">{config.name.clone()}</span>
             <span class=env_class(config.environment)>{env_label(config.environment)}</span>
         </button>
@@ -301,7 +360,18 @@ fn ConnectionNode(view: ConnectionView) -> impl IntoView {
 }
 
 fn indent(depth: usize) -> String {
-    format!("{}px", 12 + depth * 14)
+    format!("{}px", 6 + depth * 16)
+}
+
+/// Colours the icons of folders apart from those of objects.
+fn kind_class(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Group | ObjectKind::KeyPrefix => "folder",
+        ObjectKind::Database | ObjectKind::Catalog | ObjectKind::Schema | ObjectKind::Keyspace => {
+            "container"
+        }
+        _ => "object",
+    }
 }
 
 /// The children of `path`, loaded when shown, with a "More" row for further pages.
@@ -345,9 +415,13 @@ fn TreeLevel(connection: ConnectionId, path: ObjectPath, depth: usize) -> impl I
     };
     load(None);
     let more = load.clone();
+    let state = ui();
+    let engine = config_of(&connection).map(|c| c.engine);
+    let shown = move || nodes.with(|n| listed(engine, state.show_system.get(), n));
+    let hidden_only = move || !nodes.with(Vec::is_empty) && shown().is_empty();
     view! {
         <For
-            each=move || nodes.get()
+            each=shown
             key=|n| n.path.clone()
             children={
                 let connection = connection.clone();
@@ -359,6 +433,10 @@ fn TreeLevel(connection: ConnectionId, path: ObjectPath, depth: usize) -> impl I
         })}
         {move || (!loading.get() && nodes.with(Vec::is_empty) && failed.with(Option::is_none)).then(|| view! {
             <div class="item detail empty-node" style:padding-inline-start=indent(depth + 1)>"Empty"</div>
+        })}
+        {move || (!loading.get() && hidden_only()).then(|| view! {
+            <div class="item detail empty-node" style:padding-inline-start=indent(depth + 1)
+                title="Window > Show system objects lists them">"Only system objects"</div>
         })}
         {move || next.get().map(|c| {
             let more = more.clone();
@@ -448,7 +526,10 @@ fn TreeNode(connection: ConnectionId, node: ObjectNode, depth: usize) -> impl In
             on:dblclick=dbl
             on:contextmenu=menu
         >
-            <span class="twisty" on:click=twisty>{move || if !expandable { " " } else if open.get() { "▾" } else { "▸" }}</span>
+            <span class="twisty" class:open=move || open.get() on:click=twisty>
+                {expandable.then(|| icon(Icon::ChevronRight))}
+            </span>
+            <span class=format!("kind-icon k-{}", kind_class(node.kind))>{icon(Icon::of(node.kind))}</span>
             <span class="name">{node.name.clone()}</span>
             {node.detail.clone().map(|d| view! { <span class="detail">{d}</span> })}
         </button>
@@ -603,6 +684,26 @@ fn entries(target: &MenuTarget) -> Vec<Entry> {
     }
 }
 
+/// The icon beside a right-click menu entry, by the entry's class.
+fn entry_icon(class: &str) -> Option<Icon> {
+    Some(match class {
+        "m-connect" => Icon::Plug,
+        "m-disconnect" => Icon::Unplug,
+        "m-sql" => Icon::FilePlus,
+        "m-refresh" => Icon::Refresh,
+        "m-overview" => Icon::Server,
+        "m-edit" => Icon::Settings,
+        "m-open" => Icon::ArrowUpRight,
+        "m-data" => Icon::Table,
+        "m-generate" => Icon::FileCode,
+        "m-export" => Icon::Download,
+        "m-import-rows" => Icon::Upload,
+        "m-select" => Icon::SquareTerminal,
+        "m-copy" => Icon::Copy,
+        _ => return None,
+    })
+}
+
 /// The right-click menu, closed by a click elsewhere or Escape.
 #[component]
 pub fn ContextMenu() -> impl IntoView {
@@ -626,7 +727,7 @@ pub fn ContextMenu() -> impl IntoView {
         state.menu.get().map(|m| {
             let items = entries(&m.target);
             // Kept inside the window near its right and bottom edges.
-            let (w, h) = (220.0, 30.0 * items.len() as f64 + 8.0);
+            let (w, h) = (240.0, 26.0 * items.len() as f64 + 10.0);
             let window = web_sys::window();
             let width = window
                 .as_ref()
@@ -649,7 +750,10 @@ pub fn ContextMenu() -> impl IntoView {
                                 <button role="menuitem" class=e.class on:click=move |_| {
                                     state.menu.set(None);
                                     run();
-                                }>{e.label}</button>
+                                }>
+                                    <span class="menu-check">{entry_icon(e.class).map(icon)}</span>
+                                    <span class="menu-label">{e.label}</span>
+                                </button>
                             </li>
                         }
                     }).collect_view()}

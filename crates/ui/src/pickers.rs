@@ -2,6 +2,7 @@
 //! database or schema its statements run in (Ctrl+0); and beside the tab strip, the list of
 //! open tabs (Ctrl+E). Each opens a short list with a filter.
 
+use crate::icons::{Icon, icon};
 use crate::ipc;
 use crate::state::{Picker, ui};
 use crate::tabs;
@@ -112,6 +113,14 @@ pub fn Pickers() -> impl IntoView {
                 .map(|c| c.config.name.clone())
         })
     };
+    let engine = move || {
+        let id = tab.get().map(|t| t.connection)?;
+        state.connections.with(|cs| {
+            cs.iter()
+                .find(|c| c.config.id == id)
+                .map(|c| c.config.engine)
+        })
+    };
     let support = move || {
         let id = tab.get().map(|t| t.connection)?;
         state
@@ -134,16 +143,20 @@ pub fn Pickers() -> impl IntoView {
                 }
                 disabled=busy
                 on:click=move |_| toggle(Picker::Connection)>
+                {move || engine().map(|e| view! {
+                    <span class="engine" title=crate::toolbar::engine_name(e)>{crate::toolbar::engine_mark(e)}</span>
+                })}
                 <span class="picker-label">{move || connection_name().unwrap_or_else(|| "Choose a connection".into())}</span>
-                <span class="caret" aria-hidden="true">"▾"</span>
+                <span class="caret">{icon(Icon::ChevronDown)}</span>
             </button>
             <Show when=move || support().is_some()>
                 <button class="btn small picker scope-picker" aria-haspopup="listbox"
                     aria-expanded=move || (state.picker.get() == Some(Picker::Scope)).to_string()
                     title=scope_title
                     on:click=move |_| toggle(Picker::Scope)>
+                    {icon(Icon::ListTree)}
                     <span class="picker-label">{move || scope_label(effective_scope().as_ref())}</span>
-                    <span class="caret" aria-hidden="true">"▾"</span>
+                    <span class="caret">{icon(Icon::ChevronDown)}</span>
                 </button>
             </Show>
             {move || state.picker.get().filter(|w| *w != Picker::Tabs).map(|which| view! { <PickerList which /> })}
@@ -160,7 +173,7 @@ pub fn TabList() -> impl IntoView {
             <button class="etab-list" aria-haspopup="listbox" aria-label="All tabs"
                 title="All tabs (Ctrl+E)"
                 aria-expanded=move || (state.picker.get() == Some(Picker::Tabs)).to_string()
-                on:click=move |_| toggle(Picker::Tabs)>"▾"</button>
+                on:click=move |_| toggle(Picker::Tabs)>{icon(Icon::ChevronDown)}</button>
             {move || (state.picker.get() == Some(Picker::Tabs)).then(|| view! { <PickerList which=Picker::Tabs /> })}
         </div>
     }

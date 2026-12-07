@@ -19,14 +19,18 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
 
 ## Desktop app
 
+- Find every action in the menu bar (File, Edit, Navigate, SQL Editor, Database, Window, Help)
+  with its shortcut beside it, or as an icon in the toolbar under it: connect, disconnect, a new
+  SQL editor, Commit and Roll back, the commit mode, and the editor's connection and database.
 - Add connections by hand, from a connection string, or by importing the export files of other
   clients. Passwords go to the system keychain, never to a settings file. SSH tunnels (with a
   jump host), client certificates and a custom CA are set in the connection form.
 - Browse every connection in one navigator tree: expand a connection to open it and see its
   databases, schemas, tables, views, functions and indexes, or its Redis keys grouped by `:`.
-  Several connections can be open at once; right-click any node for what it can do: generate
-  a table's SELECT, INSERT, UPDATE or DELETE from its columns, export all its rows, or import
-  rows into it.
+  The server's own schemas and databases, such as `pg_catalog`, stay hidden until Window >
+  Show system objects lists them. Several connections can be open at once; right-click any
+  node for what it can do: generate a table's SELECT, INSERT, UPDATE or DELETE from its
+  columns, export all its rows, or import rows into it.
 - Double-click a table, view or collection to open its editor: its columns, indexes, foreign
   keys, DDL and size, and its rows in an editable grid. Filter the rows with a SQL condition (a
   query document for MongoDB) and click column headers to sort them; both run on the server.

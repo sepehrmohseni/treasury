@@ -1293,6 +1293,7 @@ fn SettingsDialog() -> impl IntoView {
     });
     let row_limit = RwSignal::new(DEFAULT_ROW_LIMIT.to_string());
     let history = RwSignal::new(true);
+    let system = RwSignal::new(state.show_system.get_untracked());
     let update_check = RwSignal::new(true);
     let error = RwSignal::new(None::<String>);
     // What "Check now" found: still asking, the newer version, this one is the latest, or why
@@ -1378,23 +1379,15 @@ fn SettingsDialog() -> impl IntoView {
             treasury_ipc::Setting::History,
             serde_json::Value::Bool(history.get_untracked()),
         );
+        state.show_system.set(system.get_untracked());
         crate::home::set_setting(
-            treasury_ipc::Setting::Hints,
-            serde_json::Value::Bool(state.hints.get_untracked()),
+            treasury_ipc::Setting::SystemObjects,
+            serde_json::Value::Bool(system.get_untracked()),
         );
         crate::home::set_setting(
             treasury_ipc::Setting::UpdateCheck,
             serde_json::Value::Bool(update_check.get_untracked()),
         );
-        close();
-    };
-    let walkthrough = move |_| {
-        state.tutorial_done.set(false);
-        crate::home::set_setting(
-            treasury_ipc::Setting::TutorialDone,
-            serde_json::Value::Bool(false),
-        );
-        state.active.set(None);
         close();
     };
     view! {
@@ -1445,8 +1438,8 @@ fn SettingsDialog() -> impl IntoView {
                     </div>
                     <div class="field">
                         <span></span>
-                        <label><input type="checkbox" prop:checked=move || state.hints.get()
-                            on:change=move |ev| state.hints.set(event_target_checked(&ev)) />" Show tips"</label>
+                        <label><input id="st-system" type="checkbox" prop:checked=move || system.get()
+                            on:change=move |ev| system.set(event_target_checked(&ev)) />" Show system schemas and databases in the navigator"</label>
                     </div>
                     <div class="field">
                         <span></span>
@@ -1479,10 +1472,6 @@ fn SettingsDialog() -> impl IntoView {
                                 })
                             }}
                         </span>
-                    </div>
-                    <div class="field">
-                        <span></span>
-                        <span><button class="btn small walkthrough" on:click=walkthrough>"Show the walkthrough again"</button></span>
                     </div>
                     <p class="detail">"History stays on this computer, encrypted, and production connections keep none. The version check asks GitHub which release is the latest; it carries nothing about your databases. An update installs only when you choose Install and restart."</p>
                 </div>

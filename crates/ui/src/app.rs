@@ -1,4 +1,5 @@
-//! The window: sidebar, workspace or home screen, status bar, and the open dialog.
+//! The window: the menu bar and the main toolbar across the top, the navigator on the left, the
+//! workspace (or the start screen) beside it, the status bar, and the open dialog.
 
 use crate::dialogs::Dialogs;
 use crate::editor::Workspace;
@@ -16,17 +17,11 @@ pub fn App() -> impl IntoView {
         if let Ok(f) = ipc::call0::<AppFacts>("app_facts").await {
             state.facts.set(Some(f));
         }
-        if let Some(v) = crate::home::setting(treasury_ipc::Setting::Hints)
+        if let Some(v) = crate::home::setting(treasury_ipc::Setting::SystemObjects)
             .await
             .and_then(|v| v.as_bool())
         {
-            state.hints.set(v);
-        }
-        if let Some(v) = crate::home::setting(treasury_ipc::Setting::TutorialDone)
-            .await
-            .and_then(|v| v.as_bool())
-        {
-            state.tutorial_done.set(v);
+            state.show_system.set(v);
         }
         if let Some(v) = crate::home::setting(treasury_ipc::Setting::RowPanel)
             .await
@@ -73,8 +68,41 @@ pub fn App() -> impl IntoView {
             }
             return;
         }
-        // Ctrl+9 and Ctrl+0: the SQL tab's connection and database pickers.
+        let free = matches!(state.dialog.get_untracked(), Dialog::None);
+        // F10 moves to the menu bar.
+        if ev.key() == "F10" && !ev.shift_key() {
+            ev.prevent_default();
+            if free {
+                crate::menubar::focus_bar();
+            }
+            return;
+        }
         let ctrl = ev.ctrl_key() || ev.meta_key();
+        // Ctrl+Shift+N: a new connection.
+        if ctrl && ev.shift_key() && !ev.alt_key() && ev.code() == "KeyN" {
+            ev.prevent_default();
+            if free {
+                crate::sidebar::add_connection();
+            }
+            return;
+        }
+        // Ctrl+]: a new SQL editor; Ctrl+W closes the tab shown.
+        if ctrl
+            && !ev.shift_key()
+            && !ev.alt_key()
+            && matches!(ev.code().as_str(), "BracketRight" | "KeyW")
+        {
+            ev.prevent_default();
+            if free {
+                if ev.code() == "KeyW" {
+                    crate::actions::close_tab();
+                } else {
+                    crate::actions::new_sql_editor();
+                }
+            }
+            return;
+        }
+        // Ctrl+9 and Ctrl+0: the SQL tab's connection and database pickers.
         if ctrl && !ev.shift_key() && matches!(ev.code().as_str(), "Digit9" | "Digit0") {
             if matches!(state.dialog.get_untracked(), Dialog::None) {
                 ev.prevent_default();
@@ -115,6 +143,8 @@ pub fn App() -> impl IntoView {
 
     view! {
         <div class="app" style:--side=move || format!("{}px", state.side_width.get())>
+            <crate::menubar::MenuBar />
+            <crate::toolbar::MainToolbar />
             <Sidebar />
             <Show when=move || state.active.get().is_some() fallback=|| view! { <Home /> }>
                 <Workspace />

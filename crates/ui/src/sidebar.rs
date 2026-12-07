@@ -1,5 +1,7 @@
-//! The sidebar: the database navigator, saved queries and history, and opening connections.
+//! The sidebar: the database navigator, saved queries and history, as tabs, and opening
+//! connections.
 
+use crate::icons::{Icon, icon};
 use crate::ipc;
 use crate::state::{Dialog, SideView, ui};
 use crate::tabs;
@@ -140,20 +142,16 @@ pub fn Sidebar() -> impl IntoView {
     let state = ui();
     view! {
         <aside class="sidebar" aria-label="Connections">
-            <div class="brand">
-                <img src="icon.svg" alt="" />"Treasury"
-                <button class="btn small push settings" on:click=move |_| state.dialog.set(Dialog::Settings)>"Settings"</button>
-            </div>
             <div class="side-views" role="tablist" aria-label="Sidebar">
                 <button role="tab" class="view-connections" class:on=move || state.side_view.get() == SideView::Connections
                     aria-selected=move || (state.side_view.get() == SideView::Connections).to_string()
-                    on:click=move |_| state.side_view.set(SideView::Connections)>"Navigator"</button>
+                    on:click=move |_| state.side_view.set(SideView::Connections)>{icon(Icon::Database)}"Connections"</button>
                 <button role="tab" class="view-queries" class:on=move || state.side_view.get() == SideView::Queries
                     aria-selected=move || (state.side_view.get() == SideView::Queries).to_string()
-                    on:click=move |_| state.side_view.set(SideView::Queries)>"Queries"</button>
+                    on:click=move |_| state.side_view.set(SideView::Queries)>{icon(Icon::Bookmark)}"Queries"</button>
                 <button role="tab" class="view-history" class:on=move || state.side_view.get() == SideView::History
                     aria-selected=move || (state.side_view.get() == SideView::History).to_string()
-                    on:click=move |_| state.side_view.set(SideView::History)>"History"</button>
+                    on:click=move |_| state.side_view.set(SideView::History)>{icon(Icon::History)}"History"</button>
             </div>
             <Show when=move || state.side_view.get() == SideView::Queries>
                 <SavedQueries />
@@ -243,7 +241,8 @@ fn SavedQueries() -> impl IntoView {
                             <button class="item query" title="Open; double-click to rename, move or delete"
                                 on:click=move |_| tabs::open_saved(open.clone())
                                 on:dblclick=move |_| state.dialog.set(Dialog::SaveQuery { tab: None, query: Some(edit.clone()) })>
-                                <span>{q.name.clone()}</span>
+                                {icon(Icon::FileCode)}
+                                <span class="name">{q.name.clone()}</span>
                                 {shared.then(|| view! { <span class="detail">"every connection"</span> })}
                             </button>
                         }

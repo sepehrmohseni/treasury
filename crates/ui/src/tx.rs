@@ -1,8 +1,9 @@
-//! Manual commit mode in the editor's toolbar: the switch between keeping each statement as it
+//! Manual commit mode in the main toolbar: the switch between keeping each statement as it
 //! ends and waiting for Commit, the Commit and Roll back buttons, and how many statements wait.
 //! A connection's tabs share its session, so they share its transaction. Disconnecting or
 //! quitting with statements waiting asks first whether to commit or roll them back.
 
+use crate::icons::{Icon, icon};
 use crate::ipc;
 use crate::state::{Dialog, ui};
 use leptos::prelude::*;
@@ -158,9 +159,11 @@ pub fn TxControls() -> impl IntoView {
                     {(v.manual || open).then(|| view! {
                         <span class="tx-count" role="status">{waiting_text(v)}</span>
                         <button class="btn small tx-commit" disabled=v.status != TxStatus::Open
-                            on:click=move |_| commit(commit_id.clone())>"Commit"</button>
+                            title="Keep the changes that wait"
+                            on:click=move |_| commit(commit_id.clone())>{icon(Icon::Check)}"Commit"</button>
                         <button class="btn small tx-rollback" disabled=!open
-                            on:click=move |_| rollback(rollback_id.clone())>"Roll back"</button>
+                            title="Undo the changes that wait"
+                            on:click=move |_| rollback(rollback_id.clone())>{icon(Icon::Undo)}"Roll back"</button>
                     })}
                 </div>
             }

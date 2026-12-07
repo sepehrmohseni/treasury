@@ -379,6 +379,21 @@ impl Session {
         )
     }
 
+    /// The window's outer size in pixels.
+    pub fn window_size(&self) -> (u64, u64) {
+        let rect = &self.get("/window/rect")["value"];
+        (
+            rect["width"].as_u64().unwrap_or_default(),
+            rect["height"].as_u64().unwrap_or_default(),
+        )
+    }
+
+    /// Resizes the window, as a user dragging its corner would.
+    pub fn resize(&self, width: u64, height: u64) {
+        let reply = self.post("/window/rect", &json!({ "width": width, "height": height }));
+        assert!(reply["value"]["width"].is_u64(), "resize: {reply}");
+    }
+
     /// Saves a PNG of the window to `path`.
     pub fn screenshot(&self, path: &Path) {
         use base64::Engine;
