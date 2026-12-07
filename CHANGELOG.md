@@ -3,6 +3,12 @@
 Notable changes to Treasury, grouped as Added, Changed and Fixed. Versions follow Semantic
 Versioning.
 
+## 0.5.0 (2026-12-07)
+
+### Added
+
+- A menu bar, icon toolbars and an icon for every object
+
 ## 0.4.0 (2026-12-07)
 
 ### Added
