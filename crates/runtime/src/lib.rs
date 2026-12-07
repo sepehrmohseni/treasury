@@ -63,6 +63,8 @@ pub struct Live {
     meta_scope: tokio::sync::Mutex<Option<Scope>>,
     /// Manual commit mode and the open transaction ([`tx`]).
     tx: Mutex<tx::TxState>,
+    /// The import running on the session ([`import`]).
+    import: Mutex<Option<Arc<import::ImportJob>>>,
     _tunnel: Option<Tunnel>,
 }
 
@@ -310,6 +312,7 @@ impl Runtime {
                 manual: config.manual_commit,
                 ..tx::TxState::default()
             }),
+            import: Mutex::new(None),
             _tunnel: tunnel,
         };
         // Both sessions open where the connection's settings put them.
@@ -934,6 +937,7 @@ mod catalog;
 mod chart;
 mod copy;
 mod edit;
+mod import;
 mod scope;
 mod stats;
 mod tx;

@@ -3,7 +3,7 @@
 
 use crate::session::{MsSqlSession, int};
 use async_trait::async_trait;
-use treasury_core::tx::{Transactions, TxStatus};
+use treasury_core::tx::{MARK, Transactions, TxStatus};
 use treasury_core::{Error, Result};
 
 impl MsSqlSession {
@@ -59,5 +59,19 @@ impl Transactions for MsSqlSession {
     async fn rollback(&self) -> Result<()> {
         self.run_batch("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
             .await
+    }
+
+    async fn mark(&self) -> Result<()> {
+        self.run_batch(&format!("SAVE TRANSACTION {MARK}")).await
+    }
+
+    async fn undo_to_mark(&self) -> Result<()> {
+        self.run_batch(&format!("ROLLBACK TRANSACTION {MARK}"))
+            .await
+    }
+
+    /// SQL Server keeps savepoints until the transaction ends; there is nothing to release.
+    async fn release_mark(&self) -> Result<()> {
+        Ok(())
     }
 }

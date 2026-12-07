@@ -25,7 +25,8 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
 - Browse every connection in one navigator tree: expand a connection to open it and see its
   databases, schemas, tables, views, functions and indexes, or its Redis keys grouped by `:`.
   Several connections can be open at once; right-click any node for what it can do: generate
-  a table's SELECT, INSERT, UPDATE or DELETE from its columns, or export all its rows.
+  a table's SELECT, INSERT, UPDATE or DELETE from its columns, export all its rows, or import
+  rows into it.
 - Double-click a table, view or collection to open its editor: its columns, indexes, foreign
   keys, DDL and size, and its rows in an editable grid. Filter the rows with a SQL condition (a
   query document for MongoDB) and click column headers to sort them; both run on the server.
@@ -70,6 +71,11 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
 - Export a result, or every row of a table from the navigator, to CSV, Excel, JSON, NDJSON or
   Parquet. Export streams to the file. In Excel, numbers, dates and true or false stay typed,
   and a value a spreadsheet would round is written as text.
+- Import rows into a table of PostgreSQL, MySQL, MariaDB or SQL Server from a CSV or TSV file,
+  or a sheet of an Excel or OpenDocument workbook. The file's columns are matched to the
+  table's by name, and each can go into another column or be left out. Every value is checked
+  against its column, and you read the statements the rows become before anything is written.
+  The rows go in one transaction: all of them, or none.
 - In Settings, pick a light or dark theme, the size the whole window draws at (80% to 175%),
   comfortable or compact rows, and the row limit.
 

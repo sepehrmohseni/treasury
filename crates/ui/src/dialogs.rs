@@ -100,6 +100,10 @@ pub fn Dialogs() -> impl IntoView {
         Dialog::Export { connection, node } => {
             view! { <crate::export::ExportDialog connection=connection node=node /> }.into_any()
         }
+        Dialog::ImportRows { connection, node } => {
+            view! { <crate::import_rows::ImportRowsDialog connection=connection node=node /> }
+                .into_any()
+        }
         Dialog::Palette => view! { <crate::palette::Palette /> }.into_any(),
         Dialog::ReviewEdits {
             result,

@@ -396,6 +396,88 @@ pub struct EditInfo {
     pub expiry: Option<Expiry>,
 }
 
+/// How to read a file of rows to import into a table, and which table column each of its
+/// columns goes into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowImport {
+    /// The file.
+    pub path: String,
+    /// The workbook sheet to read; the first one when `None`.
+    #[serde(default)]
+    pub sheet: Option<String>,
+    /// The delimiter of a text file; found from its first lines when `None`.
+    #[serde(default)]
+    pub delimiter: Option<char>,
+    /// The first row names the columns.
+    pub header: bool,
+    /// An empty cell is NULL. Otherwise it is empty text in a text column (and NULL in others,
+    /// which cannot hold empty text).
+    pub empty_is_null: bool,
+    /// The table column each file column goes into, in file column order; `None` leaves the
+    /// file column out. When absent, columns are matched by name, or by position when the file
+    /// has no header.
+    #[serde(default)]
+    pub mapping: Option<Vec<Option<String>>>,
+}
+
+impl RowImport {
+    /// Reading the file at `path` with the usual choices: a header row, empty cells as NULL.
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            sheet: None,
+            delimiter: None,
+            header: true,
+            empty_is_null: true,
+            mapping: None,
+        }
+    }
+}
+
+/// What importing a file into a table would do, shown before anything is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowImportPreview {
+    /// The table, as messages name it.
+    pub table: String,
+    /// The file is a workbook (Excel or OpenDocument) rather than delimited text.
+    pub workbook: bool,
+    /// The workbook's sheets.
+    pub sheets: Vec<String>,
+    /// The sheet read.
+    pub sheet: Option<String>,
+    /// The delimiter of a text file.
+    pub delimiter: Option<char>,
+    /// The character encoding of a text file.
+    pub encoding: Option<String>,
+    /// The file's columns: its header, or numbered.
+    pub file_columns: Vec<String>,
+    /// The first rows, as text.
+    pub sample: Vec<Vec<Option<String>>>,
+    /// The rows to import.
+    pub rows: u64,
+    /// The table's columns.
+    pub columns: Vec<ColumnView>,
+    /// The table column each file column goes into, in file column order.
+    pub mapping: Vec<Option<String>>,
+    /// Values that do not fit their column, the first of them, each naming its row.
+    pub problems: Vec<String>,
+    /// How many rows hold a value that does not fit.
+    pub bad_rows: u64,
+    /// The statements the first rows become.
+    pub statements: Vec<String>,
+    /// The rows join the open transaction and wait for its commit.
+    pub waits: bool,
+}
+
+/// How far a running import is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProgress {
+    /// Rows written so far.
+    pub done: u64,
+    /// Rows to write.
+    pub total: u64,
+}
+
 /// A newer release than the one running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateView {
@@ -576,7 +658,7 @@ pub struct CatalogView {
     pub complete: bool,
 }
 
-/// A column, for completion.
+/// A table's column, for completion and imports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnView {
     /// Its name.

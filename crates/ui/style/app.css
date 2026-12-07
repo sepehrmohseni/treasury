@@ -510,3 +510,33 @@ kbd { font: 500 11.5px var(--mono); padding: 1px 6px; border: 1px solid var(--ru
 .chart-svg .line, .chart-svg .legend-line { stroke: var(--series); }
 .chart-svg .dot { fill: var(--series); stroke: var(--sheet); }
 .chart-view .key { background: var(--series); }
+
+/* Import rows: a file read into a table in three steps */
+.ir-steps { display: flex; gap: 0; margin: 0; padding: 0 16px; list-style: none; border-bottom: 1px solid var(--rule); counter-reset: step; }
+.ir-steps li { padding: 8px 14px 7px 0; color: var(--faint); font-size: 12px; counter-increment: step; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.ir-steps li::before { content: counter(step) ". "; }
+.ir-steps li + li { padding-inline-start: 14px; }
+.ir-steps li.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--green); }
+.ir-steps li.done { color: var(--muted); }
+.ir-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.ir-encoding { font: 12px var(--mono); color: var(--muted); }
+.ir-sample { max-height: 260px; overflow: auto; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); }
+.ir-sample table, .ir-mapping { border-collapse: collapse; font-size: 12px; }
+.ir-sample table { min-width: 100%; }
+.ir-sample th, .ir-sample td { padding: 3px 8px; border-bottom: 1px solid var(--rule); border-inline-end: 1px solid var(--rule); text-align: start; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.ir-sample th { position: sticky; top: 0; background: var(--sheet); font-weight: 600; }
+.ir-sample td { font-family: var(--mono); }
+.ir-sample td.null { color: var(--faint); font-style: italic; font-family: var(--ui); }
+.ir-mapping { width: 100%; }
+.ir-mapping th { text-align: start; padding: 4px 8px; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--rule); }
+.ir-mapping td { padding: 4px 8px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+.ir-mapping .ir-first { font-family: var(--mono); color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ir-mapping select { width: 100%; height: 26px; padding: 0 24px 0 6px; border: 1px solid var(--rule-strong); border-radius: 4px; background-color: var(--paper); }
+.ir-problems ul { margin: 6px 0 0; padding-inline-start: 18px; }
+.ir-progress { display: flex; align-items: center; gap: 10px; }
+.ir-progress progress { flex: 1; accent-color: var(--green); }
+.dialog footer .ir-blocked { margin-inline-end: auto; align-self: center; }
+/* The same height on every step, so the buttons stay where they are; on a short window the
+   steps scroll between the title and the buttons. */
+.dialog.import-rows { min-height: min(560px, calc(100vh - 40px)); }
+.dialog.import-rows > .body { flex: 1 1 auto; align-content: start; }

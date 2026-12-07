@@ -496,6 +496,33 @@ mod docker {
         tx.commit().await.unwrap();
         assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
         assert_eq!(tx_ids(other.as_ref()).await, ids(&[1, 3]));
+        // A mark: what follows it is undone and what came before stays. Inserts need no key
+        // and nest in the open transaction; one the server refuses leaves it usable.
+        let insert = |column: &str, id: i64| Changeset {
+            table: TableRef {
+                schema: None,
+                table: "tx_t".into(),
+            },
+            key_columns: Vec::new(),
+            changes: vec![RowChange::Insert {
+                values: vec![(column.into(), Value::I64(id))],
+            }],
+            expire: None,
+        };
+        let edit = s.edit().unwrap();
+        tx.begin().await.unwrap();
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (4)")
+            .await
+            .unwrap();
+        tx.mark().await.unwrap();
+        edit.apply(&insert("id", 5)).await.unwrap();
+        assert!(edit.apply(&insert("no_such_column", 9)).await.is_err());
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Open);
+        tx.undo_to_mark().await.unwrap();
+        tx.release_mark().await.unwrap();
+        edit.apply(&insert("id", 6)).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[1, 3, 4, 6]));
         run(s.as_ref(), "DROP TABLE tx_t").await.unwrap();
     }
 

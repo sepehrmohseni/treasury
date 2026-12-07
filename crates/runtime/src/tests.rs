@@ -960,3 +960,228 @@ async fn saved_edits_wait_for_the_commit() {
     assert_eq!((tx.status, tx.statements), (TxStatus::Open, 2));
     f.rt.rollback(&c.id).await.unwrap();
 }
+
+/// The table rows are imported into.
+fn people() -> treasury_core::schema::ObjectPath {
+    use treasury_core::schema::{ObjectKind, ObjectPath};
+    ObjectPath::root()
+        .child(ObjectKind::Database, "db")
+        .child(ObjectKind::Schema, "main")
+        .child(ObjectKind::Table, "people")
+}
+
+/// A file named `name` holding `text`, in the fixture's directory.
+fn csv(f: &Fixture, name: &str, text: &str) -> treasury_ipc::RowImport {
+    let path = f._dir.path().join(name);
+    std::fs::write(&path, text).unwrap();
+    treasury_ipc::RowImport::new(path.to_string_lossy())
+}
+
+/// A file of `n` people, `name_of(i)` naming the i-th.
+fn many(f: &Fixture, n: u64, name_of: impl Fn(u64) -> String) -> treasury_ipc::RowImport {
+    let mut text = String::from("id,name\n");
+    for i in 1..=n {
+        text.push_str(&format!("{i},{}\n", name_of(i)));
+    }
+    csv(f, "many.csv", &text)
+}
+
+fn inserted(f: &Fixture) -> Vec<Vec<(String, Value)>> {
+    f.driver
+        .applied()
+        .into_iter()
+        .flat_map(|c| c.changes)
+        .map(|c| match c {
+            RowChange::Insert { values } => values,
+            other => panic!("not an insert: {other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_import_preview_matches_columns_and_checks_every_value() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let req = csv(
+        &f,
+        "people.csv",
+        "ID,name,born,active,extra\n1,Ann,1990-05-17,yes,x\n2,,,no,y\nthree,Cy,,true,z\n",
+    );
+    let p = f.rt.import_preview(&c.id, &people(), &req).await.unwrap();
+    assert_eq!(p.table, "main.people");
+    assert!(!p.workbook);
+    assert_eq!(p.delimiter, Some(','));
+    assert_eq!(p.encoding.as_deref(), Some("UTF-8"));
+    assert_eq!(p.file_columns, ["ID", "name", "born", "active", "extra"]);
+    // By name, without case; `extra` goes nowhere.
+    let mapping: Vec<Option<&str>> = p.mapping.iter().map(Option::as_deref).collect();
+    assert_eq!(
+        mapping,
+        [Some("id"), Some("Name"), Some("born"), Some("active"), None]
+    );
+    assert_eq!((p.rows, p.bad_rows), (3, 1));
+    assert_eq!(p.problems, ["Row 4, id: “three” is not a whole number."]);
+    assert_eq!(p.sample.len(), 3);
+    assert_eq!(p.statements.len(), 2);
+    assert_eq!(p.columns.len(), 4);
+    assert!(!p.waits);
+
+    // Nothing is written while a value does not fit.
+    let err = f.rt.import_rows(&c.id, &people(), &req).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        "Nothing was imported: 1 row holds values that do not fit their column. Row 4, id: \
+         “three” is not a whole number."
+    );
+    assert!(f.driver.applied().is_empty());
+
+    // Leaving the column out, the rest fits; empty cells are NULL.
+    let mut req = req;
+    req.mapping = Some(vec![None, Some("Name".into()), Some("born".into())]);
+    let p = f.rt.import_preview(&c.id, &people(), &req).await.unwrap();
+    assert_eq!((p.bad_rows, p.problems.len()), (0, 0));
+    assert_eq!(p.mapping.len(), 5);
+    assert_eq!(f.rt.import_rows(&c.id, &people(), &req).await.unwrap(), 3);
+    assert_eq!(
+        inserted(&f)[1],
+        [
+            ("Name".to_owned(), Value::Null),
+            ("born".to_owned(), Value::Null)
+        ]
+    );
+    assert_eq!(
+        inserted(&f)[0],
+        [
+            ("Name".to_owned(), Value::Text("Ann".into())),
+            ("born".to_owned(), Value::Text("1990-05-17".into()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_import_writes_every_row_in_one_transaction() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let req = many(&f, 1201, |i| format!("n{i}"));
+    assert_eq!(
+        f.rt.import_rows(&c.id, &people(), &req).await.unwrap(),
+        1201
+    );
+    // In chunks, committed together.
+    assert_eq!(f.driver.applied().len(), 3);
+    let rows = inserted(&f);
+    assert_eq!(rows.len(), 1201);
+    assert_eq!(
+        rows[1200],
+        [
+            ("id".to_owned(), Value::I64(1201)),
+            ("Name".to_owned(), Value::Text("n1201".into()))
+        ]
+    );
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!(tx.status, TxStatus::Idle);
+    assert_eq!(f.rt.import_progress(&c.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_refused_row_undoes_the_whole_import() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let req = many(&f, 600, |i| {
+        if i == 550 {
+            "refused".into()
+        } else {
+            format!("n{i}")
+        }
+    });
+    let err = f.rt.import_rows(&c.id, &people(), &req).await.unwrap_err();
+    // Rows 2 to 501 of the file went in first, and were undone.
+    assert_eq!(
+        err.message,
+        "Nothing was imported: the server refused a row from 502 to 601 of the file. invalid \
+         input syntax for type integer: \"refused\""
+    );
+    assert!(f.driver.applied().is_empty());
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!(tx.status, TxStatus::Idle);
+}
+
+#[tokio::test]
+async fn in_manual_commit_mode_imported_rows_wait_for_the_commit() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    f.rt.set_manual_commit(&c.id, true).await.unwrap();
+    run_all(&f, &c, "write").await;
+    let req = many(&f, 3, |i| format!("n{i}"));
+    let p = f.rt.import_preview(&c.id, &people(), &req).await.unwrap();
+    assert!(p.waits);
+    assert_eq!(f.rt.import_rows(&c.id, &people(), &req).await.unwrap(), 3);
+    assert!(f.driver.applied().is_empty());
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!((tx.status, tx.statements), (TxStatus::Open, 4));
+
+    // A failed import leaves the transaction as it was.
+    let bad = many(&f, 600, |i| {
+        if i == 599 {
+            "refused".into()
+        } else {
+            format!("n{i}")
+        }
+    });
+    assert!(f.rt.import_rows(&c.id, &people(), &bad).await.is_err());
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!((tx.status, tx.statements), (TxStatus::Open, 4));
+    f.rt.commit(&c.id).await.unwrap();
+    assert_eq!(inserted(&f).len(), 3);
+    assert_eq!(f.driver.kept(), 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_import_writes_nothing() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let req = many(&f, 1000, |i| {
+        if i == 1 {
+            "slow".into()
+        } else {
+            format!("n{i}")
+        }
+    });
+    let rt = Arc::new(f.rt);
+    let running = {
+        let (rt, id) = (rt.clone(), c.id.clone());
+        tokio::spawn(async move { rt.import_rows(&id, &people(), &req).await })
+    };
+    // The first chunk is being written.
+    let mut seen = None;
+    for _ in 0..100 {
+        seen = rt.import_progress(&c.id).await.unwrap();
+        if seen.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(seen.map(|p| p.total), Some(1000));
+    rt.import_cancel(&c.id).await.unwrap();
+    let err = running.await.unwrap().unwrap_err();
+    assert_eq!(
+        err.message,
+        "The import was cancelled. Nothing was imported."
+    );
+    assert!(f.driver.applied().is_empty());
+}
+
+#[tokio::test]
+async fn a_read_only_connection_imports_nothing() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Production).await;
+    let req = many(&f, 2, |i| format!("n{i}"));
+    let err = f.rt.import_rows(&c.id, &people(), &req).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        "This connection is read-only. Unlock writes to import rows."
+    );
+    // The preview reads; it writes nothing.
+    let p = f.rt.import_preview(&c.id, &people(), &req).await.unwrap();
+    assert_eq!(p.rows, 2);
+}

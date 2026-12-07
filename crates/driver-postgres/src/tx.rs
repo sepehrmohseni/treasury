@@ -6,7 +6,7 @@ use crate::session::PgSession;
 use async_trait::async_trait;
 use tokio_postgres::error::SqlState;
 use treasury_core::Result;
-use treasury_core::tx::{Transactions, TxStatus};
+use treasury_core::tx::{MARK, Transactions, TxStatus};
 
 /// The savepoint that asks.
 const PROBE: &str = "treasury_probe";
@@ -55,6 +55,28 @@ impl Transactions for PgSession {
         self.alive()?;
         self.client
             .batch_execute("ROLLBACK")
+            .await
+            .map_err(|e| self.map(&e))
+    }
+
+    async fn mark(&self) -> Result<()> {
+        self.batch(&format!("SAVEPOINT {MARK}")).await
+    }
+
+    async fn undo_to_mark(&self) -> Result<()> {
+        self.batch(&format!("ROLLBACK TO SAVEPOINT {MARK}")).await
+    }
+
+    async fn release_mark(&self) -> Result<()> {
+        self.batch(&format!("RELEASE SAVEPOINT {MARK}")).await
+    }
+}
+
+impl PgSession {
+    async fn batch(&self, sql: &str) -> Result<()> {
+        self.alive()?;
+        self.client
+            .batch_execute(sql)
             .await
             .map_err(|e| self.map(&e))
     }

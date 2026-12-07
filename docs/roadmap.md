@@ -12,8 +12,6 @@ Ideas and requests are welcome as [issues](https://github.com/sepehrmohseni/trea
 
 ## In the workspace
 
-- Importing rows from CSV and Excel files into a table, with a preview, and the statements it
-  becomes to read before anything is written.
 - A diagram of a schema's tables and the foreign keys between them.
 - Comparing the schema, or the rows of a table, on two connections, with the statements that
   make one like the other to read and run.

@@ -17,9 +17,9 @@ use treasury_core::{Error, ErrorKind, Result};
 use treasury_ipc::{
     AppFacts, CatalogView, CellView, ChartData, ChartRequest, ColumnView, ConnectionView,
     CopyFormat, CopyView, EditInfo, ExportFormat, ExportView, HistoryView, ImportItem,
-    ImportPreview, Link, LiveView, NAME_LIMIT, Prepared, RowEdits, RunOutcome, SavedQueryView,
-    ScopeChoices, SecretInput, SelectionStats, Setting, TabView, TxView, UpdateView, WindowView,
-    folder_path,
+    ImportPreview, ImportProgress, Link, LiveView, NAME_LIMIT, Prepared, RowEdits, RowImport,
+    RowImportPreview, RunOutcome, SavedQueryView, ScopeChoices, SecretInput, SelectionStats,
+    Setting, TabView, TxView, UpdateView, WindowView, folder_path,
 };
 use treasury_store::{RunStatus, SavedQuery, TabState};
 
@@ -343,6 +343,43 @@ pub async fn edit_apply(
     edits: RowEdits,
 ) -> Result<u64> {
     state.runtime.edit_apply(result, set, &edits).await
+}
+
+/// What importing a file into the table at `path` would do, read before anything is written.
+#[tauri::command]
+pub async fn import_rows_preview(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    path: ObjectPath,
+    request: RowImport,
+) -> Result<RowImportPreview> {
+    state.runtime.import_preview(&id, &path, &request).await
+}
+
+/// Imports a file into the table at `path` in one transaction; the rows written.
+#[tauri::command]
+pub async fn import_rows(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    path: ObjectPath,
+    request: RowImport,
+) -> Result<u64> {
+    state.runtime.import_rows(&id, &path, &request).await
+}
+
+/// How far the import running on connection `id` is.
+#[tauri::command]
+pub async fn import_rows_progress(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+) -> Result<Option<ImportProgress>> {
+    state.runtime.import_progress(&id).await
+}
+
+/// Stops the import running on connection `id`; what it wrote is undone.
+#[tauri::command]
+pub async fn import_rows_cancel(state: State<'_, AppState>, id: ConnectionId) -> Result<()> {
+    state.runtime.import_cancel(&id).await
 }
 
 /// Figures for rows `start..end` and `columns` of a result set: count, sum, average and more.

@@ -35,4 +35,18 @@ pub trait Transactions: Send + Sync {
 
     /// Rolls the open transaction back, every level of it. Does nothing when none is open.
     async fn rollback(&self) -> Result<()>;
+
+    /// Marks a point inside the open transaction that [`Transactions::undo_to_mark`] returns
+    /// to: a savepoint. Work that must happen whole inside the user's transaction (an import)
+    /// marks it first.
+    async fn mark(&self) -> Result<()>;
+
+    /// Undoes everything since the mark, keeping the transaction open and usable.
+    async fn undo_to_mark(&self) -> Result<()>;
+
+    /// Forgets the mark, keeping what was done since it.
+    async fn release_mark(&self) -> Result<()>;
 }
+
+/// The savepoint [`Transactions::mark`] makes.
+pub const MARK: &str = "treasury_mark";

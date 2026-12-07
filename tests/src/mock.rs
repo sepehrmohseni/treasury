@@ -7,7 +7,9 @@
 //! `rollback`.
 //!
 //! The rows of `rows N` come from a table `numbers` keyed by its column `n`, so they can be
-//! edited; applied changes are kept for the test to read back.
+//! edited; applied changes are kept for the test to read back, those applied in a transaction
+//! once it commits. A changeset holding the text `refused` fails, and one holding `slow` takes
+//! 400 ms. Rows can be imported into table `people` (`id`, `Name`, `born`, `active`).
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -26,7 +28,7 @@ use treasury_core::driver::{
     ExplainSupport, Health, Introspect, QueryLanguage, ReadOnlyEnforcement, ServerInfo, Session,
     SqlDialect,
 };
-use treasury_core::edit::{Changeset, TableRef};
+use treasury_core::edit::{Changeset, RowChange, TableRef};
 use treasury_core::error::ServerMessage;
 use treasury_core::exec::{Column, ExecEvent, ExecRequest, ExecStream, ValueKind};
 use treasury_core::health::{Metric, MetricSet, MetricStatus, MetricValue};
@@ -138,6 +140,8 @@ impl Driver for MockDriver {
             cancel: Arc::new(Notify::new()),
             database: Arc::new(Mutex::new("main".into())),
             tx: Mutex::new(None),
+            pending: Mutex::new(Vec::new()),
+            mark: Mutex::new(None),
         }))
     }
 }
@@ -152,6 +156,10 @@ struct MockSession {
     database: Arc<Mutex<String>>,
     /// The open transaction: the `write` statements in it, and whether one failed in it.
     tx: Mutex<Option<(u64, bool)>>,
+    /// Changesets applied in the open transaction, kept by its commit.
+    pending: Mutex<Vec<Changeset>>,
+    /// The writes and pending changesets at the mark.
+    mark: Mutex<Option<(u64, usize)>>,
 }
 
 /// The mock server's databases.
@@ -330,13 +338,28 @@ impl MockSession {
         self.tx.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn pending(&self) -> std::sync::MutexGuard<'_, Vec<Changeset>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mark(&self) -> std::sync::MutexGuard<'_, Option<(u64, usize)>> {
+        self.mark.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Ends the open transaction, keeping its writes when `keep` and it did not fail.
     fn end(&self, keep: bool) {
+        let pending = std::mem::take(&mut *self.pending());
+        *self.mark() = None;
         if let Some((writes, failed)) = self.tx().take()
             && keep
             && !failed
         {
             self.server.kept.fetch_add(writes, Ordering::SeqCst);
+            self.server
+                .applied
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(pending);
         }
     }
 }
@@ -367,6 +390,37 @@ impl Transactions for MockSession {
     async fn rollback(&self) -> Result<()> {
         self.alive()?;
         self.end(false);
+        Ok(())
+    }
+
+    async fn mark(&self) -> Result<()> {
+        self.alive()?;
+        let Some((writes, _)) = *self.tx() else {
+            return Err(Error::new(
+                ErrorKind::Server,
+                "SAVEPOINT can only be used in transaction blocks",
+            ));
+        };
+        let at = self.pending().len();
+        *self.mark() = Some((writes, at));
+        Ok(())
+    }
+
+    async fn undo_to_mark(&self) -> Result<()> {
+        self.alive()?;
+        let Some((writes, at)) = *self.mark() else {
+            return Err(Error::new(ErrorKind::Server, "savepoint does not exist"));
+        };
+        self.pending().truncate(at);
+        if let Some(tx) = &mut *self.tx() {
+            *tx = (writes, false);
+        }
+        Ok(())
+    }
+
+    async fn release_mark(&self) -> Result<()> {
+        self.alive()?;
+        *self.mark() = None;
         Ok(())
     }
 }
@@ -716,16 +770,28 @@ impl Introspect for MockSession {
         if path.leaf().map(|p| p.kind) != Some(ObjectKind::Table) {
             return Err(Error::unsupported("details of non-tables"));
         }
+        let column = |name: &str, type_name: &str, kind: ValueKind, key: bool| ColumnInfo {
+            name: name.into(),
+            type_name: type_name.into(),
+            kind,
+            nullable: !key,
+            default: None,
+            comment: None,
+            primary_key: key,
+        };
+        // `people` is a table rows are imported into; it is not listed in the tree.
+        let columns = if path.leaf().is_some_and(|p| p.name == "people") {
+            vec![
+                column("id", "int8", ValueKind::Integer, true),
+                column("Name", "text", ValueKind::Text, false),
+                column("born", "date", ValueKind::Date, false),
+                column("active", "bool", ValueKind::Bool, false),
+            ]
+        } else {
+            vec![column("i", "int8", ValueKind::Integer, true)]
+        };
         Ok(ObjectDetails {
-            columns: vec![ColumnInfo {
-                name: "i".into(),
-                type_name: "int8".into(),
-                kind: ValueKind::Integer,
-                nullable: false,
-                default: None,
-                comment: None,
-                primary_key: true,
-            }],
+            columns,
             ..ObjectDetails::default()
         })
     }
@@ -751,11 +817,35 @@ impl Edit for MockSession {
                 "cannot execute in a read-only transaction",
             ));
         }
-        self.server
-            .applied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(changes.clone());
+        // A value the "server" refuses, like text in a number column, and one it takes a while
+        // to write.
+        let holds = |text: &str| {
+            changes.changes.iter().any(|c| match c {
+                RowChange::Insert { values } | RowChange::Update { set: values, .. } => {
+                    values.iter().any(|(_, v)| *v == Value::Text(text.into()))
+                }
+                RowChange::Delete { .. } => false,
+            })
+        };
+        if holds("slow") {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        if holds("refused") {
+            return Err(Error::new(
+                ErrorKind::Server,
+                "invalid input syntax for type integer: \"refused\"",
+            ));
+        }
+        // In a transaction, the changes wait for its commit.
+        if self.tx().is_some() {
+            self.pending().push(changes.clone());
+        } else {
+            self.server
+                .applied
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(changes.clone());
+        }
         self.server
             .applied_in
             .lock()

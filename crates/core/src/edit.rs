@@ -61,9 +61,13 @@ pub struct Changeset {
 }
 
 impl Changeset {
-    /// Checks that every change identifies its row by the full key.
+    /// Checks that every change identifies its row by the full key. Inserts need no key.
     pub fn validate(&self) -> crate::Result<()> {
-        if self.key_columns.is_empty() {
+        let finds_rows = self
+            .changes
+            .iter()
+            .any(|c| !matches!(c, RowChange::Insert { .. }));
+        if self.key_columns.is_empty() && finds_rows {
             return Err(crate::Error::new(
                 crate::ErrorKind::Guard,
                 "This result has no primary or unique key, so its rows cannot be edited.",
@@ -108,6 +112,14 @@ mod tests {
             expire: None,
         };
         assert!(cs.validate().is_err());
+        // Inserts alone need no key.
+        let inserts = Changeset {
+            changes: vec![RowChange::Insert {
+                values: vec![("a".into(), Value::I64(1))],
+            }],
+            ..cs.clone()
+        };
+        inserts.validate().unwrap();
         cs.key_columns = vec!["id".into()];
         cs.validate().unwrap();
         cs.changes.push(RowChange::Update {

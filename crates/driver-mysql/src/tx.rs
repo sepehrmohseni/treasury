@@ -7,7 +7,7 @@ use crate::session::MySqlSession;
 use async_trait::async_trait;
 use mysql_async::prelude::Queryable;
 use treasury_core::Result;
-use treasury_core::tx::{Transactions, TxStatus};
+use treasury_core::tx::{MARK, Transactions, TxStatus};
 
 /// The savepoint that asks.
 const PROBE: &str = "treasury_probe";
@@ -16,7 +16,8 @@ const ER_SP_DOES_NOT_EXIST: u16 = 1305;
 
 impl MySqlSession {
     /// Runs `sql` on the session's connection.
-    async fn run(&self, sql: &'static str) -> Result<()> {
+    async fn run(&self, sql: impl Into<String>) -> Result<()> {
+        let sql: String = sql.into();
         let (host, port) = (self.host.clone(), self.port);
         self.with_conn(move |conn| {
             Box::pin(async move {
@@ -69,5 +70,17 @@ impl Transactions for MySqlSession {
 
     async fn rollback(&self) -> Result<()> {
         self.run("ROLLBACK").await
+    }
+
+    async fn mark(&self) -> Result<()> {
+        self.run(format!("SAVEPOINT {MARK}")).await
+    }
+
+    async fn undo_to_mark(&self) -> Result<()> {
+        self.run(format!("ROLLBACK TO SAVEPOINT {MARK}")).await
+    }
+
+    async fn release_mark(&self) -> Result<()> {
+        self.run(format!("RELEASE SAVEPOINT {MARK}")).await
     }
 }

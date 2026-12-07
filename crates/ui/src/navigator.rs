@@ -10,7 +10,7 @@ use crate::state::{Dialog, Menu, MenuTarget, ObjectPage, ui};
 use crate::tabs;
 use leptos::prelude::*;
 use std::collections::HashSet;
-use treasury_core::config::{ConnectionConfig, ConnectionId};
+use treasury_core::config::{ConnectionConfig, ConnectionId, Family};
 use treasury_core::schema::{ChildPage, ChildQuery, ObjectKind, ObjectNode, ObjectPath};
 use treasury_ipc::ConnectionView;
 use wasm_bindgen::JsCast;
@@ -52,6 +52,16 @@ pub fn first_page(kind: ObjectKind) -> ObjectPage {
     } else {
         ObjectPage::Ddl
     }
+}
+
+/// Rows can be imported into the tables of connection `id`: an open SQL connection that can
+/// write rows in a transaction.
+fn can_import(id: &ConnectionId) -> bool {
+    let sql = config_of(id).is_some_and(|c| c.engine.family() == Family::Relational);
+    sql && ui().live.with_untracked(|m| {
+        m.get(id)
+            .is_some_and(|l| l.capabilities.edit && l.capabilities.transactions)
+    })
 }
 
 fn config_of(id: &ConnectionId) -> Option<ConnectionConfig> {
@@ -545,6 +555,15 @@ fn entries(target: &MenuTarget) -> Vec<Entry> {
                         let (c, n) = (connection.clone(), node.clone());
                         list.push(entry("Export data…", "m-export", move || {
                             state.dialog.set(Dialog::Export {
+                                connection: c.clone(),
+                                node: n.clone(),
+                            });
+                        }));
+                    }
+                    if node.kind == ObjectKind::Table && can_import(&connection) {
+                        let (c, n) = (connection.clone(), node.clone());
+                        list.push(entry("Import rows…", "m-import-rows", move || {
+                            state.dialog.set(Dialog::ImportRows {
                                 connection: c.clone(),
                                 node: n.clone(),
                             });

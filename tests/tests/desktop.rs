@@ -470,6 +470,111 @@ mod desktop {
         run(&s, "SELECT id, name FROM smoke ORDER BY id");
         s.wait_text(&cell(1, 2), "deux", 30);
 
+        // Import rows, from the right-click menu on a table: the file and how it reads, the
+        // table column each file column goes into, then the statements, before anything is
+        // written. The file is checked again when the import starts.
+        let files = tempfile::tempdir().unwrap();
+        let csv = files.path().join("people.csv");
+        std::fs::write(&csv, "ID;Name\n201;uno\n202;dos\nx;tres\n").unwrap();
+        s.script_on(
+            &s.wait_item(".tree .item", "smoke", 10),
+            "arguments[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 300 }))",
+        );
+        s.click_css(".context-menu .m-import-rows");
+        s.wait_text(".dialog.import-rows header", "Import rows into smoke", 10);
+        let set_path = |s: &Session| {
+            s.script_on(
+                &s.wait("#ir-path", 10),
+                &format!(
+                    "arguments[0].value = {}; \
+                     arguments[0].dispatchEvent(new Event('change', {{ bubbles: true }}))",
+                    serde_json::json!(csv.to_string_lossy())
+                ),
+            );
+        };
+        set_path(&s);
+        s.wait_text(".dialog .ir-count", "3 rows to import", 30);
+        let found = s.wait_text("#ir-delimiter", "Found in the file: Semicolon", 10);
+        assert!(found.contains("Semicolon"), "{found}");
+        s.wait_text(".dialog .ir-sample", "tres", 10);
+        shot("11f-import-source");
+        // On a screen shorter than the dialog, its steps scroll and its buttons stay in view.
+        s.script(
+            "const d = document.querySelector('.dialog.import-rows'); \
+             d.style.maxHeight = '320px'; d.style.minHeight = '0'",
+        );
+        assert_eq!(
+            s.script(
+                "const d = document.querySelector('.dialog.import-rows').getBoundingClientRect(); \
+                 const b = document.querySelector('.dialog .ir-next').getBoundingClientRect(); \
+                 const body = document.querySelector('.dialog.import-rows .body'); \
+                 return [b.top >= d.top && b.bottom <= d.bottom && d.bottom <= window.innerHeight, \
+                         body.scrollHeight > body.clientHeight]"
+            ),
+            serde_json::json!([true, true])
+        );
+        s.script(
+            "const d = document.querySelector('.dialog.import-rows'); \
+             d.style.maxHeight = ''; d.style.minHeight = ''",
+        );
+        s.click_css(".dialog .ir-next");
+        // ID and Name found id and name; a value that is not a number stops the import here.
+        s.wait_text(
+            ".dialog .ir-problems",
+            "Row 4, id: “x” is not a whole number.",
+            30,
+        );
+        s.wait_text(".dialog .ir-first", "201", 10);
+        assert_eq!(
+            s.script("return document.querySelector('.dialog .ir-next').disabled"),
+            serde_json::json!(true)
+        );
+        shot("11g-import-columns");
+        // Left out, the key has no value: the server refuses the rows and nothing is written.
+        s.script_on(
+            &s.wait(".dialog .ir-mapping .ir-target", 10),
+            "arguments[0].value = ''; arguments[0].dispatchEvent(new Event('change', { bubbles: true }))",
+        );
+        s.wait_script("return !document.querySelector('.dialog .ir-problems')", 30);
+        s.wait_script(
+            "return !document.querySelector('.dialog .ir-next').disabled",
+            30,
+        );
+        s.click_css(".dialog .ir-next");
+        s.wait_text(".dialog .ir-import", "Import 3 rows", 10);
+        s.click_css(".dialog .ir-import");
+        s.wait_text(".dialog .dialog-alert", "Nothing was imported", 60);
+        // The file fixed, read again: its columns are matched by name again.
+        std::fs::write(&csv, "ID;Name\n201;uno\n202;dos\n203;tres\n").unwrap();
+        s.click_css(".dialog .ir-back");
+        s.click_css(".dialog .ir-back");
+        set_path(&s);
+        s.wait_script(
+            "return !document.querySelector('.dialog .ir-next').disabled",
+            30,
+        );
+        s.click_css(".dialog .ir-next");
+        s.wait_text(".dialog .ir-first", "201", 10);
+        assert!(s.find(".dialog .ir-problems").is_none());
+        s.click_css(".dialog .ir-next");
+        let statements = s.wait_text(".dialog .ir-statements", "INSERT INTO", 10);
+        assert!(
+            statements.contains("'uno'") && statements.contains("203"),
+            "{statements}"
+        );
+        shot("11h-import-review");
+        s.click_css(".dialog .ir-import");
+        s.wait_text(".statusbar", "Imported 3 rows into smoke.", 60);
+        s.wait_script("return !document.querySelector('.dialog.import-rows')", 10);
+        run(&s, "SELECT count(*) AS n FROM smoke WHERE id > 200");
+        s.wait_text(&cell(1, 1), "3", 30);
+        run(&s, "DELETE FROM smoke WHERE id > 200");
+        s.wait_text(".dialog", "It changes 3 rows", 30);
+        s.click_css(".dialog .btn.primary");
+        s.wait_text(&shown(".grid .message"), "3 rows changed", 30);
+        run(&s, "SELECT id, name FROM smoke ORDER BY id");
+        s.wait_text(&cell(1, 2), "deux", 30);
+
         s.click(&s.wait_item(".tab-strip .etab-title", "smoke", 10));
         // Properties again, then back to the SQL editor, which kept its text.
         s.click_css(".object-tabs .props-tab");

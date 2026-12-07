@@ -13,6 +13,7 @@ mod generate;
 mod grid;
 mod history;
 mod home;
+mod import_rows;
 mod ipc;
 mod navigator;
 mod objects;

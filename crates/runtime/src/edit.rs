@@ -35,7 +35,7 @@ pub(crate) struct Target {
 }
 
 /// `schema.table`, for messages. A Redis result's "schema" is its key's type: `the hash user:1`.
-fn display(t: &TableRef, family: Family) -> String {
+pub(crate) fn display(t: &TableRef, family: Family) -> String {
     match (&t.schema, family) {
         (Some(kind), Family::KeyValue) => format!("the {kind} {}", t.table),
         (Some(s), _) => format!("{s}.{}", t.table),

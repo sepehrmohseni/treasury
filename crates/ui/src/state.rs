@@ -62,6 +62,11 @@ pub enum Dialog {
         connection: ConnectionId,
         node: ObjectNode,
     },
+    /// Import rows from a file into a table.
+    ImportRows {
+        connection: ConnectionId,
+        node: ObjectNode,
+    },
     /// The statements pending grid edits become, before they are saved.
     ReviewEdits {
         result: u64,
