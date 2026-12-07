@@ -375,13 +375,18 @@ fn begin(tab: String, statement: String, limit: bool, slot: Slot, step: Option<(
         .await;
         match prepared {
             Err(e) => failed(&tab, Some(e.to_string())),
-            Ok(p) if p.refused.is_none() && p.count.is_none() && p.name_required.is_none() => {
+            Ok(p)
+                if p.refused.is_none()
+                    && p.count.is_none()
+                    && p.name_required.is_none()
+                    && p.confirm.is_none() =>
+            {
                 if p.class == StatementClass::Ddl {
                     // Its tables may change; completion reads them again.
                     crate::complete::fetch::forget(&connection);
                 }
                 run(
-                    tab, connection, statement, p.token, None, limit, slot, p.class,
+                    tab, connection, statement, p.token, None, false, limit, slot, p.class,
                 )
                 .await;
             }
@@ -512,6 +517,7 @@ pub async fn run(
     statement: String,
     token: u64,
     typed_name: Option<String>,
+    confirmed: bool,
     limit: bool,
     slot: Slot,
     class: StatementClass,
@@ -532,7 +538,7 @@ pub async fn run(
         "run",
         &serde_json::json!({
             "id": connection, "statement": statement, "token": token,
-            "typedName": typed_name, "limit": limit,
+            "typedName": typed_name, "confirmed": confirmed, "limit": limit,
         }),
     )
     .await;
@@ -766,8 +772,10 @@ pub fn Workspace() -> impl IntoView {
             .cursors
             .with_untracked(|m| m.get(&id).copied())
             .unwrap_or(0);
+        let shown = tabs::text_of(&id);
         request_animation_frame(move || {
-            if let Some(el) = area.get_untracked() {
+            // Typing that began before this frame keeps its caret.
+            if let Some(el) = area.get_untracked().filter(|el| el.value() == shown) {
                 let _ = el.focus();
                 let _ = el.set_selection_range(at, at);
             }
@@ -843,6 +851,7 @@ pub fn Workspace() -> impl IntoView {
             statement,
             token,
             typed_name,
+            confirmed,
             class,
         }) = state.approved.get()
         {
@@ -856,7 +865,7 @@ pub fn Workspace() -> impl IntoView {
                 None => (limit.get_untracked(), Slot::Replace),
             };
             leptos::task::spawn_local(run(
-                tab, connection, statement, token, typed_name, l, slot, class,
+                tab, connection, statement, token, typed_name, confirmed, l, slot, class,
             ));
         }
     });

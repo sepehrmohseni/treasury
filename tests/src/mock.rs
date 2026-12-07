@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::Notify;
 use treasury_core::analyze::{
-    Analyzer, Classified, CountPlan, EditSource, Flags, LimitPlan, Placeholder, Projected,
-    StatementClass,
+    Analyzer, Classified, CountPlan, Destructive, EditSource, Flags, LimitPlan, Placeholder,
+    Projected, StatementClass,
 };
 use treasury_core::config::{ConnectionConfig, Endpoint, Engine, SecretSlot};
 use treasury_core::driver::{
@@ -134,9 +134,14 @@ struct MockAnalyzer;
 
 impl Analyzer for MockAnalyzer {
     fn classify(&self, script: &str) -> Vec<Classified> {
+        let mut flags = Flags::default();
         let class = if script.trim().starts_with("write") {
             StatementClass::Write
         } else if script.trim().starts_with("ddl") {
+            StatementClass::Ddl
+        } else if script.trim().starts_with("drop") {
+            // Like DROP TABLE: it throws data away.
+            flags.destructive = Some(Destructive::Drop);
             StatementClass::Ddl
         } else {
             StatementClass::Read
@@ -144,7 +149,7 @@ impl Analyzer for MockAnalyzer {
         vec![Classified {
             range: 0..script.len(),
             class,
-            flags: Flags::default(),
+            flags,
             summary: script.split_whitespace().next().unwrap_or("").to_owned(),
             reason: None,
         }]
@@ -387,7 +392,7 @@ impl Execute for MockSession {
                 }
             }
             // Like a server reporting a DDL statement: done, with a count of 0.
-            "ddl" => stream::iter([Ok(ExecEvent::ResultEnd {
+            "ddl" | "drop" => stream::iter([Ok(ExecEvent::ResultEnd {
                 affected: Some(0),
                 truncated: false,
             })])

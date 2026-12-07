@@ -57,6 +57,25 @@ pub enum Confirmation {
         /// Why, for the dialog.
         reason: NameReason,
     },
+    /// Say yes to a statement that throws data away, on a connection where typing the name is
+    /// not asked for.
+    Acknowledge {
+        /// Why, for the dialog.
+        reason: AckReason,
+    },
+}
+
+/// Why a statement needs a yes before it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AckReason {
+    /// DROP or TRUNCATE, or an ALTER that drops a column, off production.
+    Destructive {
+        /// Which one.
+        what: Destructive,
+    },
+    /// UPDATE or DELETE without WHERE where no count is shown first.
+    Unfiltered,
 }
 
 /// Why the connection name must be typed.
@@ -168,10 +187,17 @@ pub fn decide(
     }
 
     let mut steps = Vec::new();
-    if production && let Some(what) = flags.destructive {
-        steps.push(Confirmation::TypeName {
+    match flags.destructive {
+        Some(what) if production => steps.push(Confirmation::TypeName {
             reason: NameReason::Destructive { what },
-        });
+        }),
+        // Off production, what throws data away asks first; changing a definition does not.
+        Some(what @ (Destructive::Drop | Destructive::Truncate)) => {
+            steps.push(Confirmation::Acknowledge {
+                reason: AckReason::Destructive { what },
+            });
+        }
+        Some(Destructive::Alter) | None => {}
     }
     // Unknown counts as a write: an UPDATE or DELETE the parser could not read gets no preview,
     // so it needs the connection name like any other form the rewriter cannot handle.
@@ -195,6 +221,19 @@ pub fn decide(
             }),
             CountPlan::NotApplicable => {}
         }
+    }
+    // Every row changed and nothing asked about it yet (a local connection, or a form with no
+    // count to show): a yes first.
+    let asked = steps.iter().any(|s| {
+        matches!(
+            s,
+            Confirmation::TypeName { .. } | Confirmation::Acknowledge { .. }
+        )
+    });
+    if flags.unfiltered && !asked {
+        steps.push(Confirmation::Acknowledge {
+            reason: AckReason::Unfiltered,
+        });
     }
     if steps.is_empty() {
         Decision::Allow
@@ -370,9 +409,87 @@ mod tests {
             destructive: Some(Destructive::Drop),
             ..Flags::default()
         };
+        // Off production a DROP asks for a yes instead.
         assert_eq!(
             decide(&staging, &st(StatementClass::Ddl, drop), no_count),
-            Decision::Allow
+            Decision::Confirm {
+                steps: vec![Confirmation::Acknowledge {
+                    reason: AckReason::Destructive {
+                        what: Destructive::Drop
+                    }
+                }]
+            }
+        );
+    }
+
+    #[test]
+    fn what_throws_data_away_asks_first_on_every_connection() {
+        let flags = |destructive, unfiltered| Flags {
+            destructive,
+            unfiltered,
+            ..Flags::default()
+        };
+        let ack = |reason| Decision::Confirm {
+            steps: vec![Confirmation::Acknowledge { reason }],
+        };
+        for env in [
+            Environment::Local,
+            Environment::Development,
+            Environment::Staging,
+        ] {
+            let p = policy(env, false, ReadOnlyEnforcement::Server);
+            for what in [Destructive::Drop, Destructive::Truncate] {
+                assert_eq!(
+                    decide(
+                        &p,
+                        &st(StatementClass::Ddl, flags(Some(what), false)),
+                        no_count
+                    ),
+                    ack(AckReason::Destructive { what }),
+                    "{env:?} {what:?}"
+                );
+            }
+            // Changing a definition is everyday work off production.
+            assert_eq!(
+                decide(
+                    &p,
+                    &st(StatementClass::Ddl, flags(Some(Destructive::Alter), false)),
+                    no_count
+                ),
+                Decision::Allow
+            );
+        }
+        // Every row of a table on a local connection, which shows no count: a yes.
+        let local = policy(Environment::Local, false, ReadOnlyEnforcement::Server);
+        assert_eq!(
+            decide(
+                &local,
+                &st(StatementClass::Write, flags(None, true)),
+                || { CountPlan::Query("q".into()) }
+            ),
+            ack(AckReason::Unfiltered)
+        );
+        // A shared connection already asks for the name; no second question.
+        let dev = policy(Environment::Development, false, ReadOnlyEnforcement::Server);
+        assert_eq!(
+            decide(&dev, &st(StatementClass::Write, flags(None, true)), || {
+                CountPlan::Query("q".into())
+            }),
+            Decision::Confirm {
+                steps: vec![
+                    Confirmation::CountRows { query: "q".into() },
+                    Confirmation::TypeName {
+                        reason: NameReason::Unfiltered
+                    }
+                ]
+            }
+        );
+        // A form with no count to show still asks before changing every row.
+        assert_eq!(
+            decide(&dev, &st(StatementClass::Write, flags(None, true)), || {
+                CountPlan::NotApplicable
+            }),
+            ack(AckReason::Unfiltered)
         );
     }
 

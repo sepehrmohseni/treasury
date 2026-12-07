@@ -183,6 +183,10 @@ pub struct Prepared {
     pub count: Option<u64>,
     /// Why the connection name must be typed, when it must.
     pub name_required: Option<String>,
+    /// Why the statement needs a yes before it runs, when it throws data away and typing the
+    /// name is not asked for.
+    #[serde(default)]
+    pub confirm: Option<String>,
 }
 
 /// Rows of a result, formatted for display.

@@ -4,9 +4,9 @@
 use crate::dialect::Rules;
 use crate::functions;
 use sqlparser::ast::{
-    CopyTarget, Expr, FunctionArguments, ObjectName, Query, Reset, SetExpr, Statement, TableFactor,
-    TransactionAccessMode, TransactionMode, UtilityOption, Visit, Visitor, visit_expressions,
-    visit_statements,
+    AlterTableOperation, CopyTarget, Expr, FunctionArguments, ObjectName, Query, Reset, SetExpr,
+    Statement, TableFactor, TransactionAccessMode, TransactionMode, UtilityOption, Visit, Visitor,
+    visit_expressions, visit_statements,
 };
 use std::ops::ControlFlow;
 use treasury_core::analyze::{Destructive, Flags, StatementClass, TxControl};
@@ -266,6 +266,17 @@ pub fn statement(rules: &Rules, st: &Statement) -> Verdict {
         | Statement::DropOperatorFamily(_)
         | Statement::DropOperatorClass(_)
         | Statement::DropTrigger(_) => Verdict::destructive(C::Ddl, Destructive::Drop),
+        Statement::AlterTable(at)
+            if at.operations.iter().any(|op| {
+                matches!(
+                    op,
+                    AlterTableOperation::DropColumn { .. }
+                        | AlterTableOperation::DropPartitions { .. }
+                )
+            }) =>
+        {
+            Verdict::destructive(C::Ddl, Destructive::Drop)
+        }
         Statement::AlterTable(_)
         | Statement::AlterSchema(_)
         | Statement::AlterIndex { .. }

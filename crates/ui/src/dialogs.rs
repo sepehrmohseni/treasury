@@ -849,6 +849,7 @@ fn ConfirmDialog(
             .unwrap_or_default()
     });
     let needs_name = prepared.name_required.is_some();
+    let needs_yes = prepared.confirm.is_some();
     let refused = prepared.refused.clone();
     let read_only_refusal = refused
         .as_ref()
@@ -871,6 +872,7 @@ fn ConfirmDialog(
             statement: stmt_run.clone(),
             token,
             typed_name: needs_name.then(|| typed.get_untracked()),
+            confirmed: needs_yes,
             class,
         }));
         close();
@@ -907,6 +909,10 @@ fn ConfirmDialog(
                     {prepared.count.map(|n| view! {
                         <div class="note warn">{format!("It changes {n} row{} on {name}.", if n == 1 { "" } else { "s" })}</div>
                     })}
+                    {prepared.confirm.clone().map(|why| view! {
+                        <div class="note danger confirm-why">{why}</div>
+                        <p class="detail">{format!("It runs on {name}. There is no undo outside a transaction.")}</p>
+                    })}
                     {prepared.name_required.clone().map(|why| view! {
                         <div class="note danger">{why}</div>
                         <div class="field">
@@ -921,7 +927,7 @@ fn ConfirmDialog(
                     {if refused.is_some() {
                         read_only_refusal.then(|| view! { <button class="btn primary" on:click=unlock>"Unlock writes for 15 minutes"</button> }).into_any()
                     } else {
-                        view! { <button class="btn primary" class:danger=needs_name on:click=go disabled=move || !ready()>"Run it"</button> }.into_any()
+                        view! { <button class="btn primary" class:danger={needs_name || needs_yes} on:click=go disabled=move || !ready()>"Run it"</button> }.into_any()
                     }}
                 </footer>
             </div>

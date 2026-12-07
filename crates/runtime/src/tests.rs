@@ -218,6 +218,41 @@ async fn production_is_read_only_until_unlocked() {
 }
 
 #[tokio::test]
+async fn what_throws_data_away_runs_only_after_a_yes() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Local).await;
+    let p = f.rt.prepare(&c.id, "drop numbers").await.unwrap();
+    assert_eq!(
+        p.confirm.as_deref(),
+        Some("It drops what it names, and everything in it.")
+    );
+    assert!(p.refused.is_none() && p.name_required.is_none(), "{p:?}");
+    // The review is repeated when running: without the yes, nothing runs.
+    assert_eq!(
+        f.rt.run(&c.id, "drop numbers", p.token, None, false)
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::Guard
+    );
+    let p = f.rt.prepare(&c.id, "drop numbers").await.unwrap();
+    f.rt.acknowledge(p.token).unwrap();
+    let rid =
+        f.rt.run(&c.id, "drop numbers", p.token, None, false)
+            .await
+            .unwrap();
+    assert!(finish(&f.rt, rid).await.error.is_none());
+    // The yes was for that review only, which running used up.
+    assert_eq!(
+        f.rt.acknowledge(p.token).unwrap_err().kind,
+        ErrorKind::Guard
+    );
+    // Everyday statements ask nothing.
+    let p = f.rt.prepare(&c.id, "ddl create").await.unwrap();
+    assert!(p.confirm.is_none(), "{p:?}");
+}
+
+#[tokio::test]
 async fn reviews_are_single_use_and_tied_to_the_statement() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;

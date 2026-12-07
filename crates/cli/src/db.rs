@@ -8,7 +8,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use treasury_core::analyze::{LimitPlan, StatementClass};
+use treasury_core::analyze::{Destructive, LimitPlan, StatementClass};
 use treasury_core::cache::PageStore;
 use treasury_core::config::{ConnectionConfig, Endpoint, Engine, Environment, SecretSlot};
 use treasury_core::cursor::{Execution, ExecutionOptions};
@@ -138,6 +138,21 @@ fn confirm_name(policy: &Policy, why: &str) -> Result<()> {
     Ok(())
 }
 
+/// Asks for a yes at a terminal.
+fn confirm_yes(why: &str) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!("{why} Run it at a terminal to confirm it.");
+    }
+    eprint!("{why}\nRun it? Type yes to run it: ");
+    std::io::stderr().flush()?;
+    let mut typed = String::new();
+    std::io::stdin().lock().read_line(&mut typed)?;
+    if !typed.trim().eq_ignore_ascii_case("yes") {
+        bail!("Nothing was run.");
+    }
+    Ok(())
+}
+
 async fn count(s: &dyn Session, query: &str) -> Result<u64> {
     let (rows, _) = collect(s, ExecRequest::new(query), 1).await?;
     match rows.first().and_then(|r| r.first()) {
@@ -202,6 +217,19 @@ async fn review(
                             guard::NameReason::NoPreview { detail } => detail.clone(),
                         };
                         confirm_name(&policy, &why)?;
+                    }
+                    Confirmation::Acknowledge { reason } => {
+                        confirm_yes(match reason {
+                            guard::AckReason::Destructive {
+                                what: Destructive::Truncate,
+                            } => "This removes every row, or every key, at once.",
+                            guard::AckReason::Destructive { .. } => {
+                                "This drops what it names, and everything in it."
+                            }
+                            guard::AckReason::Unfiltered => {
+                                "This has no WHERE clause, so it changes every row."
+                            }
+                        })?;
                     }
                 }
             }

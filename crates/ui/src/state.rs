@@ -275,6 +275,8 @@ pub struct Approved {
     pub statement: String,
     pub token: u64,
     pub typed_name: Option<String>,
+    /// The user said yes to the question [`treasury_ipc::Prepared::confirm`] asked.
+    pub confirmed: bool,
     /// What the statement is, as the guardrails read it.
     pub class: StatementClass,
 }

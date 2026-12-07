@@ -256,6 +256,29 @@ mod tests {
     }
 
     #[test]
+    fn what_throws_data_away_is_told_from_what_changes_a_definition() {
+        let kind = |s: &str| {
+            SqlAnalyzer::new(SqlDialect::Postgres).classify(s)[0]
+                .flags
+                .destructive
+        };
+        assert_eq!(kind("drop table t"), Some(Destructive::Drop));
+        assert_eq!(kind("truncate t"), Some(Destructive::Truncate));
+        assert_eq!(kind("alter table t drop column c"), Some(Destructive::Drop));
+        assert_eq!(
+            kind("alter table t add column d int, drop column c"),
+            Some(Destructive::Drop)
+        );
+        assert_eq!(
+            kind("alter table t add column d int"),
+            Some(Destructive::Alter)
+        );
+        assert_eq!(kind("alter table t rename to u"), Some(Destructive::Alter));
+        assert_eq!(kind("create table t (a int)"), None);
+        assert_eq!(kind("delete from t"), None);
+    }
+
+    #[test]
     fn summaries_skip_comments() {
         let a = SqlAnalyzer::new(SqlDialect::Postgres);
         let c = a.classify("/* cleanup */ delete from public.orders where id = 1");

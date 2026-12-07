@@ -14,15 +14,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use treasury_core::analyze::{CountPlan, LimitPlan, StatementClass};
+use treasury_core::analyze::{CountPlan, Destructive, LimitPlan, StatementClass};
 use treasury_core::cache::PageStore;
 use treasury_core::config::{ConnectionConfig, ConnectionId, Engine, Environment};
 use treasury_core::cursor::{Execution, ExecutionOptions, ExecutionStatus, Window};
 use treasury_core::driver::{ConnectContext, Driver, ServerInfo, Session};
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream};
 use treasury_core::guard::{
-    self, BlockReason, Confirmation, DEFAULT_COUNT_THRESHOLD, Decision, NameReason, Policy,
-    UNLOCK_DURATION,
+    self, AckReason, BlockReason, Confirmation, DEFAULT_COUNT_THRESHOLD, Decision, NameReason,
+    Policy, UNLOCK_DURATION,
 };
 use treasury_core::health::{Metric, MetricSet};
 use treasury_core::plan::{ExplainMode, Plan};
@@ -98,6 +98,8 @@ struct Ticket {
     statement: String,
     count: Option<u64>,
     name_required: bool,
+    /// The user said yes to a statement that throws data away ([`Runtime::acknowledge`]).
+    acknowledged: bool,
     at: Instant,
 }
 
@@ -155,6 +157,16 @@ fn name_text(reason: &NameReason) -> String {
         NameReason::Unfiltered => "It has no WHERE clause, so it changes every row.".into(),
         NameReason::ManyRows { count } => format!("It changes {count} rows."),
         NameReason::NoPreview { detail } => detail.clone(),
+    }
+}
+
+fn ack_text(reason: AckReason) -> &'static str {
+    match reason {
+        AckReason::Destructive {
+            what: Destructive::Truncate,
+        } => "It removes every row, or every key, at once.",
+        AckReason::Destructive { .. } => "It drops what it names, and everything in it.",
+        AckReason::Unfiltered => "It has no WHERE clause, so it changes every row.",
     }
 }
 
@@ -382,6 +394,7 @@ impl Runtime {
             refused: None,
             count: None,
             name_required: None,
+            confirm: None,
         };
         match &one.decision {
             Decision::Allow => {}
@@ -401,6 +414,9 @@ impl Runtime {
                         Confirmation::TypeName { reason } => {
                             prepared.name_required = Some(name_text(reason));
                         }
+                        Confirmation::Acknowledge { reason } => {
+                            prepared.confirm = Some(ack_text(*reason).to_owned());
+                        }
                     }
                 }
             }
@@ -415,10 +431,28 @@ impl Runtime {
                     statement: statement.to_owned(),
                     count: prepared.count,
                     name_required: prepared.name_required.is_some(),
+                    acknowledged: false,
                     at: Instant::now(),
                 },
             );
         Ok(prepared)
+    }
+
+    /// Records that the user said yes to the statement prepared as `token`, which
+    /// [`Prepared::confirm`] asked about. [`Runtime::run`] refuses such a statement without it.
+    pub fn acknowledge(&self, token: u64) -> Result<()> {
+        match self
+            .tickets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&token)
+        {
+            Some(ticket) => {
+                ticket.acknowledged = true;
+                Ok(())
+            }
+            None => Err(guard_error("Review the statement again before running it.")),
+        }
     }
 
     /// Runs a statement [`Runtime::prepare`] allowed. The review is repeated here; anything it
@@ -466,6 +500,12 @@ impl Runtime {
                     || ticket.name_required;
                 if wants_count && ticket.count.is_none() {
                     return Err(guard_error("Count the rows it changes first."));
+                }
+                let wants_yes = steps
+                    .iter()
+                    .any(|s| matches!(s, Confirmation::Acknowledge { .. }));
+                if wants_yes && !ticket.acknowledged {
+                    return Err(guard_error("Confirm the statement before it runs."));
                 }
                 if wants_name && !typed_name.is_some_and(|t| guard::name_matches(&policy, t)) {
                     return Err(guard_error(
@@ -761,6 +801,7 @@ impl Runtime {
         if prepared.class != StatementClass::Read
             || prepared.count.is_some()
             || prepared.name_required.is_some()
+            || prepared.confirm.is_some()
         {
             return Err(guard_error(
                 "Only a statement that reads can be exported this way. Run it in a SQL editor \

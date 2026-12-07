@@ -220,8 +220,13 @@ pub async fn run(
     statement: String,
     token: u64,
     typed_name: Option<String>,
+    confirmed: Option<bool>,
     limit: bool,
 ) -> Result<u64> {
+    // The yes the review dialog asked for; the runtime refuses without it when it was needed.
+    if confirmed == Some(true) {
+        state.runtime.acknowledge(token)?;
+    }
     state
         .runtime
         .run(&id, &statement, token, typed_name.as_deref(), limit)

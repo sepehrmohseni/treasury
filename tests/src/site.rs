@@ -8,7 +8,8 @@ use treasury_core::analyze::{Analyzer, Classified, Destructive, LimitPlan, State
 use treasury_core::config::Environment;
 use treasury_core::driver::{ReadOnlyEnforcement, SqlDialect};
 use treasury_core::guard::{
-    self, BlockReason, Confirmation, DEFAULT_COUNT_THRESHOLD, Decision, NameReason, Policy,
+    self, AckReason, BlockReason, Confirmation, DEFAULT_COUNT_THRESHOLD, Decision, NameReason,
+    Policy,
 };
 use treasury_sql::SqlAnalyzer;
 
@@ -205,6 +206,17 @@ fn decision_cell(
                             ));
                         }
                     },
+                    Confirmation::Acknowledge { reason } => parts.push(
+                        match reason {
+                            AckReason::Unfiltered => {
+                                "Asks for a yes first, because there is no WHERE clause."
+                            }
+                            AckReason::Destructive { .. } => {
+                                "Asks for a yes first, because it throws data away."
+                            }
+                        }
+                        .into(),
+                    ),
                 }
             }
             parts.join(" ")

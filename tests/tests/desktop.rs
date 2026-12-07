@@ -336,7 +336,15 @@ mod desktop {
         run(&s, "CREATE TABLE smoke_later (id int)");
         s.wait_text(&shown(".grid .message"), "Done", 30);
         s.wait_item(".tree .item", "smoke_later", 30);
+        // What throws data away asks first, on every connection.
         run(&s, "DROP TABLE smoke_later");
+        s.wait_text(".dialog .confirm-why", "It drops what it names", 30);
+        assert!(
+            s.find("#gd-name").is_none(),
+            "a development connection asks for a yes only"
+        );
+        shot("11b-confirm-drop");
+        s.click_css(".dialog .btn.primary");
         s.wait_text(&shown(".grid .message"), "Done", 30);
         s.wait_script(
             "return ![...document.querySelectorAll('.tree .item')].some(e => e.innerText.includes('smoke_later'))",
