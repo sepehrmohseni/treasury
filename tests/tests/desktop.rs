@@ -494,8 +494,13 @@ mod desktop {
         };
         set_path(&s);
         s.wait_text(".dialog .ir-count", "3 rows to import", 30);
-        let found = s.wait_text("#ir-delimiter", "Found in the file: Semicolon", 10);
-        assert!(found.contains("Semicolon"), "{found}");
+        // The text of a select is its chosen option's, which some WebKit versions do not give
+        // through WebDriver.
+        s.wait_script(
+            "const d = document.querySelector('#ir-delimiter'); \
+             return !!d && d.selectedOptions[0].textContent === 'Found in the file: Semicolon'",
+            10,
+        );
         s.wait_text(".dialog .ir-sample", "tres", 10);
         shot("11f-import-source");
         // On a screen shorter than the dialog, its steps scroll and its buttons stay in view.
