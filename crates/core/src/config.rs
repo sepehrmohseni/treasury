@@ -386,6 +386,10 @@ pub struct ConnectionConfig {
     pub model_use: Option<bool>,
     /// Send column comments to the model provider.
     pub model_comments: bool,
+    /// Statements that change something wait in a transaction until the user commits them,
+    /// instead of being kept as each one ends.
+    #[serde(default)]
+    pub manual_commit: bool,
 }
 
 impl ConnectionConfig {
@@ -413,6 +417,7 @@ impl ConnectionConfig {
             history: None,
             model_use: None,
             model_comments: false,
+            manual_commit: false,
         })
     }
 

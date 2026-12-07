@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use treasury_core::analyze::StatementClass;
 use treasury_core::config::Engine;
 use treasury_core::edit::RowChange;
+use treasury_core::tx::TxStatus;
 use treasury_ipc::{CellEdit, RowEdits};
 use treasury_tests::mock::{MockDriver, PASSWORD};
 use treasury_vault::{MemoryStore, Sealer};
@@ -817,4 +818,145 @@ async fn each_tab_works_in_its_own_database() {
     };
     f.rt.edit_apply(rid, 0, &edits).await.unwrap();
     assert_eq!(f.driver.applied_in(), ["sales"]);
+}
+
+/// In manual commit mode, changes wait in a transaction until Commit, and Roll back throws
+/// them away; reads open none.
+#[tokio::test]
+async fn manual_commit_holds_changes_until_commit() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    assert!(!f.rt.transaction(&c.id).await.unwrap().manual);
+    assert!(f.rt.set_manual_commit(&c.id, true).await.unwrap().manual);
+    run_all(&f, &c, "rows 3").await;
+    assert_eq!(
+        f.rt.transaction(&c.id).await.unwrap().status,
+        TxStatus::Idle
+    );
+    run_all(&f, &c, "write").await;
+    run_all(&f, &c, "write").await;
+    assert_eq!(f.driver.kept(), 0);
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!((tx.status, tx.statements), (TxStatus::Open, 2));
+    assert_eq!(f.rt.open_transactions(), vec![(c.id.clone(), 2)]);
+    let tx = f.rt.commit(&c.id).await.unwrap();
+    assert_eq!((tx.status, tx.statements), (TxStatus::Idle, 0));
+    assert_eq!(f.driver.kept(), 2);
+
+    run_all(&f, &c, "write").await;
+    assert_eq!(f.rt.transaction(&c.id).await.unwrap().statements, 1);
+    f.rt.rollback(&c.id).await.unwrap();
+    assert_eq!(f.driver.kept(), 2);
+    assert!(f.rt.open_transactions().is_empty());
+}
+
+/// Without manual commit, each change is kept as it ends, and a typed BEGIN is followed until
+/// its COMMIT.
+#[tokio::test]
+async fn a_typed_begin_is_followed_until_its_commit() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    run_all(&f, &c, "write").await;
+    assert_eq!(f.driver.kept(), 1);
+    assert_eq!(
+        f.rt.transaction(&c.id).await.unwrap().status,
+        TxStatus::Idle
+    );
+    run_all(&f, &c, "begin").await;
+    run_all(&f, &c, "write").await;
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!((tx.status, tx.statements), (TxStatus::Open, 1));
+    assert_eq!(f.driver.kept(), 1);
+    run_all(&f, &c, "commit").await;
+    assert_eq!(f.driver.kept(), 2);
+    assert_eq!(
+        f.rt.transaction(&c.id).await.unwrap().status,
+        TxStatus::Idle
+    );
+}
+
+/// Manual commit mode is left only once the open transaction is committed or rolled back, and
+/// a connection can be set to start in it.
+#[tokio::test]
+async fn manual_commit_is_left_once_nothing_waits() {
+    let f = runtime();
+    let mut c = ConnectionConfig::new("orders", Engine::Postgres, "mock").unwrap();
+    c.manual_commit = true;
+    f.rt.secrets_of(&c.id)
+        .set(
+            treasury_core::config::SecretSlot::Password,
+            &secrecy::SecretString::from(PASSWORD),
+        )
+        .unwrap();
+    f.rt.connect(&c).await.unwrap();
+    assert!(f.rt.transaction(&c.id).await.unwrap().manual);
+    run_all(&f, &c, "write").await;
+    let err = f.rt.set_manual_commit(&c.id, false).await.unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::Guard), "{err:?}");
+    f.rt.rollback(&c.id).await.unwrap();
+    assert!(!f.rt.set_manual_commit(&c.id, false).await.unwrap().manual);
+    run_all(&f, &c, "write").await;
+    assert_eq!(f.driver.kept(), 1);
+}
+
+/// A transaction a statement failed in can only be rolled back.
+#[tokio::test]
+async fn a_failed_transaction_can_only_be_rolled_back() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    f.rt.set_manual_commit(&c.id, true).await.unwrap();
+    run_all(&f, &c, "write").await;
+    run_all(&f, &c, "boom").await;
+    assert_eq!(
+        f.rt.transaction(&c.id).await.unwrap().status,
+        TxStatus::Failed
+    );
+    let err = f.rt.commit(&c.id).await.unwrap_err();
+    assert!(err.message.contains("can only be rolled back"), "{err:?}");
+    let tx = f.rt.rollback(&c.id).await.unwrap();
+    assert_eq!(tx.status, TxStatus::Idle);
+    assert_eq!(f.driver.kept(), 0);
+}
+
+/// Changes made while writes were unlocked are committed only while they still are.
+#[tokio::test]
+async fn locked_writes_refuse_the_commit() {
+    let f = runtime();
+    let mut c = ConnectionConfig::new("orders", Engine::Postgres, "mock").unwrap();
+    c.read_only = true;
+    f.rt.secrets_of(&c.id)
+        .set(
+            treasury_core::config::SecretSlot::Password,
+            &secrecy::SecretString::from(PASSWORD),
+        )
+        .unwrap();
+    f.rt.connect(&c).await.unwrap();
+    f.rt.unlock_writes(&c.id).await.unwrap();
+    f.rt.set_manual_commit(&c.id, true).await.unwrap();
+    run_all(&f, &c, "write").await;
+    f.rt.lock_writes(&c.id).await.unwrap();
+    let err = f.rt.commit(&c.id).await.unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::Guard), "{err:?}");
+    f.rt.unlock_writes(&c.id).await.unwrap();
+    f.rt.commit(&c.id).await.unwrap();
+    assert_eq!(f.driver.kept(), 1);
+}
+
+/// Saved grid edits wait in the transaction with the statements.
+#[tokio::test]
+async fn saved_edits_wait_for_the_commit() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    f.rt.set_manual_commit(&c.id, true).await.unwrap();
+    let rid = run_all(&f, &c, "rows 5").await;
+    let edits = RowEdits {
+        cells: vec![cell(1, Some("20")), cell(2, Some("30"))],
+        deletes: Vec::new(),
+        inserts: vec![],
+        expire: None,
+    };
+    f.rt.edit_apply(rid, 0, &edits).await.unwrap();
+    let tx = f.rt.transaction(&c.id).await.unwrap();
+    assert_eq!((tx.status, tx.statements), (TxStatus::Open, 2));
+    f.rt.rollback(&c.id).await.unwrap();
 }

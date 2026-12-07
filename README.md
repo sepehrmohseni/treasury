@@ -41,6 +41,11 @@ the [project page](https://sepehrmohseni.github.io/treasury/) and with each
   1,000-row limit unless you turn it off. Ctrl+/ comments lines out and back in, Tab and
   Shift+Tab indent them, and Enter keeps the indentation. Ctrl+K finds connections, tables,
   saved queries and actions; F1 lists the keyboard shortcuts.
+- Commit manually on PostgreSQL, MySQL, MariaDB and SQL Server: switch the toolbar from
+  Auto-commit to Manual commit, or set it in the connection, and what changes rows or the schema
+  waits in a transaction, saved grid edits included, while the toolbar counts it, until Commit
+  or Roll back. A transaction opened with a typed BEGIN is followed the same way. Disconnecting
+  or quitting with changes waiting asks whether to commit or roll them back.
 - See how the server runs a statement: Explain (Shift+Ctrl+E) shows its plan as a tree with the
   cost of each step. Measure runs it and times each step; only a statement that reads is ever
   run for this, and on a read-only session.

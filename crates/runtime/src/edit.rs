@@ -7,6 +7,7 @@
 use crate::scope::Side;
 use crate::{Running, Runtime, guard_error};
 use std::collections::BTreeMap;
+use treasury_core::analyze::{Flags, StatementClass};
 use treasury_core::config::Family;
 use treasury_core::edit::{Changeset, Expiry, RowChange, TableRef};
 use treasury_core::exec::ValueKind;
@@ -162,7 +163,15 @@ impl Runtime {
             .ok_or_else(|| Error::unsupported("This connection cannot edit rows."))?;
         // In the database the rows were read from, which another tab may have moved away from.
         let _there = live.enter(Side::Session, r.scope.as_ref()).await?;
-        editor.apply(&changes).await
+        // In manual commit mode the edits wait in the transaction with the statements.
+        let counts = live.before(StatementClass::Write).await?;
+        let changed = editor.apply(&changes).await?;
+        live.after(
+            &Flags::default(),
+            counts,
+            u32::try_from(changes.changes.len()).unwrap_or(u32::MAX),
+        );
+        Ok(changed)
     }
 
     /// The table and key behind result set `set`, or why its rows cannot be edited. Found once

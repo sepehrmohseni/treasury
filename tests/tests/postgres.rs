@@ -19,6 +19,7 @@ mod docker {
     use treasury_core::plan::ExplainMode;
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
     use treasury_core::scope::Scope;
+    use treasury_core::tx::TxStatus;
     use treasury_core::value::{
         Blob, Date, Infinite, Interval, Json, List, ListKind, TemporalKind, Time, TimeTz,
         Timestamp, TimestampTz, Value,
@@ -354,6 +355,7 @@ mod docker {
         metrics_load(&pg, s.as_ref()).await;
         the_session_moves_between_schemas(s.as_ref()).await;
         results_filter_and_sort_on_the_server(s.as_ref()).await;
+        transactions_open_end_and_fail(&pg).await;
     }
 
     fn by(column: &str, descending: bool) -> Sort {
@@ -757,6 +759,62 @@ mod docker {
             review[0],
             "UPDATE \"public\".\"edit_t\" SET \"note\" = 'uno', \"at\" = '2025-12-31' WHERE \"id\" = 1;"
         );
+    }
+
+    /// The ids in `tx_t`, as session `s` sees them.
+    async fn tx_ids(s: &dyn Session) -> Vec<Vec<Value>> {
+        run(s, "SELECT id FROM tx_t ORDER BY id").await.unwrap()
+    }
+
+    fn ids(list: &[i64]) -> Vec<Vec<Value>> {
+        list.iter().map(|i| vec![Value::I64(*i)]).collect()
+    }
+
+    /// Manual commit mode's view of the session: a transaction it opens, one typed, and one a
+    /// failed statement spoils, as another session sees their changes.
+    async fn transactions_open_end_and_fail(pg: &Pg) {
+        let s = pg.session().await;
+        let other = pg.session().await;
+        let tx = s.transactions().unwrap();
+        run(s.as_ref(), "CREATE TABLE tx_t (id bigint)")
+            .await
+            .unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        tx.begin().await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Open);
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (1)")
+            .await
+            .unwrap();
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[]));
+        tx.commit().await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[1]));
+
+        tx.begin().await.unwrap();
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (2)")
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[1]));
+        // Rolling back with nothing open does nothing.
+        tx.rollback().await.unwrap();
+
+        // A statement that fails spoils the transaction until it is rolled back.
+        tx.begin().await.unwrap();
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (3)")
+            .await
+            .unwrap();
+        assert!(run(s.as_ref(), "SELECT 1 / 0").await.is_err());
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Failed);
+        tx.rollback().await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+
+        // A typed BEGIN and COMMIT are seen too.
+        run(s.as_ref(), "BEGIN").await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Open);
+        run(s.as_ref(), "COMMIT").await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        run(s.as_ref(), "DROP TABLE tx_t").await.unwrap();
     }
 
     async fn edits_join_an_open_transaction(pg: &Pg) {

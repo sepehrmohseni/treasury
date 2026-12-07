@@ -678,10 +678,13 @@ pub async fn run(
                 begin(tab, previous, limit, Slot::Instead(old), None);
                 return;
             }
+            // A statement refused at its start can still spoil an open transaction.
+            crate::tx::after_run(&connection, class, &statement, None);
             failed(&tab, Some(e.to_string()));
             return;
         }
     };
+    crate::tx::after_run(&connection, class, &statement, Some(rid));
     // A query's rows can be filtered and sorted on the server; run again in place, a result
     // keeps how it was.
     let carried = match slot {
@@ -1321,6 +1324,7 @@ pub fn Workspace() -> impl IntoView {
                             None => "Writes allowed".to_owned(),
                         }}</span> }.into_any()
                     })}
+                    <crate::tx::TxControls />
                     <span class="spacer"></span>
                     <label class="detail" hidden=move || object_mode.get()><input type="checkbox" prop:checked=move || limit.get()
                         on:change=move |ev| limit.set(event_target_checked(&ev)) />" Limit"</label>

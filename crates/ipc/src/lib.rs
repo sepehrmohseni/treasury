@@ -12,6 +12,7 @@ pub use treasury_core::edit::Expiry;
 use treasury_core::format::Cell;
 use treasury_core::schema::{ObjectKind, ObjectPath};
 use treasury_core::scope::Scope;
+use treasury_core::tx::TxStatus;
 
 /// A setting the interface reads and changes. A key outside this list cannot be named, so the
 /// app refuses no setting the interface saves.
@@ -188,6 +189,20 @@ pub struct LiveView {
     /// The database and schema the connection opens in, which a tab that chose none works in.
     #[serde(default)]
     pub scope: Option<Scope>,
+    /// Manual commit mode and the open transaction.
+    #[serde(default)]
+    pub transaction: TxView,
+}
+
+/// A connection's transaction, for the editor's toolbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxView {
+    /// Changes wait for Commit.
+    pub manual: bool,
+    /// Whether a transaction is open on the session.
+    pub status: TxStatus,
+    /// Statements and saved edits in the open transaction.
+    pub statements: u32,
 }
 
 /// The databases and schemas a connection can switch to; empty where it cannot.

@@ -18,7 +18,7 @@ use treasury_ipc::{
     AppFacts, CatalogView, CellView, ChartData, ChartRequest, ColumnView, ConnectionView,
     CopyFormat, CopyView, EditInfo, ExportFormat, ExportView, HistoryView, ImportItem,
     ImportPreview, Link, LiveView, NAME_LIMIT, Prepared, RowEdits, RunOutcome, SavedQueryView,
-    ScopeChoices, SecretInput, SelectionStats, Setting, TabView, UpdateView, WindowView,
+    ScopeChoices, SecretInput, SelectionStats, Setting, TabView, TxView, UpdateView, WindowView,
     folder_path,
 };
 use treasury_store::{RunStatus, SavedQuery, TabState};
@@ -99,6 +99,7 @@ async fn live_view(state: &AppState, id: &ConnectionId) -> Result<LiveView> {
                 .as_secs()
         }),
         scope: live.default_scope.clone(),
+        transaction: state.runtime.transaction(id).await?,
     })
 }
 
@@ -541,6 +542,54 @@ pub async fn unlock_writes(state: State<'_, AppState>, id: ConnectionId) -> Resu
 pub async fn lock_writes(state: State<'_, AppState>, id: ConnectionId) -> Result<LiveView> {
     state.runtime.lock_writes(&id).await?;
     live_view(&state, &id).await
+}
+
+#[tauri::command]
+pub async fn transaction(state: State<'_, AppState>, id: ConnectionId) -> Result<TxView> {
+    state.runtime.transaction(&id).await
+}
+
+#[tauri::command]
+pub async fn set_manual_commit(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    manual: bool,
+) -> Result<TxView> {
+    state.runtime.set_manual_commit(&id, manual).await
+}
+
+#[tauri::command]
+pub async fn commit_transaction(state: State<'_, AppState>, id: ConnectionId) -> Result<TxView> {
+    state.runtime.commit(&id).await
+}
+
+#[tauri::command]
+pub async fn rollback_transaction(state: State<'_, AppState>, id: ConnectionId) -> Result<TxView> {
+    state.runtime.rollback(&id).await
+}
+
+/// The connections whose changes wait for a commit, with how many statements each holds.
+#[tauri::command]
+pub async fn open_transactions(state: State<'_, AppState>) -> Result<Vec<(ConnectionId, u32)>> {
+    Ok(state.runtime.open_transactions())
+}
+
+/// Ends every open transaction, committed or rolled back, and quits. A commit that fails stops
+/// the quitting and says why.
+#[tauri::command]
+pub async fn quit(app: tauri::AppHandle, state: State<'_, AppState>, commit: bool) -> Result<()> {
+    for (id, _) in state.runtime.open_transactions() {
+        if commit {
+            state.runtime.commit(&id).await?;
+        } else {
+            let _ = state.runtime.rollback(&id).await;
+        }
+    }
+    state
+        .quitting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
 }
 
 /// A setting the interface may read; a key that is not a [`Setting`] is refused on the way in.

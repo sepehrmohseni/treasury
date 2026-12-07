@@ -20,6 +20,7 @@ use treasury_core::driver::{
 };
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream};
 use treasury_core::scope::{ScopeSupport, Scoping};
+use treasury_core::tx::Transactions;
 use treasury_core::{Error, Result, Value};
 use treasury_sql::SqlAnalyzer;
 
@@ -480,6 +481,10 @@ impl Session for MsSqlSession {
     }
 
     fn scoping(&self) -> Option<&dyn Scoping> {
+        Some(self)
+    }
+
+    fn transactions(&self) -> Option<&dyn Transactions> {
         Some(self)
     }
 }

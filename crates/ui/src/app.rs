@@ -104,6 +104,8 @@ pub fn App() -> impl IntoView {
             }
         }
     });
+    // Closing the window with changes waiting for Commit asks what becomes of them.
+    ipc::listen("quit-pending", move |_| crate::tx::ask_before_quitting());
     ipc::listen("host-key", move |event| {
         let payload = js_sys::Reflect::get(&event, &"payload".into()).unwrap_or(event);
         if let Ok(q) = serde_wasm_bindgen::from_value::<HostKeyQuestion>(payload) {

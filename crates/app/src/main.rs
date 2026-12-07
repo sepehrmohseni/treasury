@@ -8,7 +8,8 @@ mod commands;
 mod prompt;
 
 use std::sync::Arc;
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager};
 use treasury_core::driver::Driver;
 use treasury_runtime::Runtime;
 use treasury_store::Store;
@@ -22,6 +23,8 @@ pub struct AppState {
     pub secrets_in_memory: bool,
     /// Asks the window about SSH host keys seen for the first time.
     pub prompt: Arc<prompt::GuiPrompt>,
+    /// The user chose how to end the open transactions, so the window may close.
+    pub quitting: AtomicBool,
 }
 
 fn drivers() -> Vec<Arc<dyn Driver>> {
@@ -151,6 +154,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         runtime,
         secrets_in_memory: in_memory,
         prompt,
+        quitting: AtomicBool::new(false),
     });
     Ok(())
 }
@@ -205,6 +209,12 @@ fn main() {
             commands::import_apply,
             commands::unlock_writes,
             commands::lock_writes,
+            commands::transaction,
+            commands::set_manual_commit,
+            commands::commit_transaction,
+            commands::rollback_transaction,
+            commands::open_transactions,
+            commands::quit,
             commands::setting,
             commands::set_setting,
             commands::open_link,
@@ -225,12 +235,29 @@ fn main() {
         .build(tauri::generate_context!());
     match result {
         // On the way out, results still open complete their history entries.
-        Ok(app) => app.run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(state) = app.try_state::<AppState>()
-            {
-                state.runtime.close_all();
+        Ok(app) => app.run(|app, event| match event {
+            // Changes waiting for a commit are not thrown away by closing the window: the
+            // window asks first.
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } => {
+                if let Some(state) = app.try_state::<AppState>()
+                    && !state.quitting.load(Ordering::SeqCst)
+                    && !state.runtime.open_transactions().is_empty()
+                {
+                    api.prevent_close();
+                    if app.emit("quit-pending", ()).is_err() {
+                        tracing::warn!("could not ask about the open transactions");
+                    }
+                }
             }
+            tauri::RunEvent::Exit => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.runtime.close_all();
+                }
+            }
+            _ => {}
         }),
         Err(e) => {
             eprintln!("Treasury could not start: {e}");

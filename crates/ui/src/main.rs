@@ -25,6 +25,7 @@ mod sidebar;
 mod state;
 mod tabs;
 mod textedit;
+mod tx;
 mod value;
 
 fn main() {

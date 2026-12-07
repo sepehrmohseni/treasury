@@ -21,6 +21,7 @@ use treasury_core::driver::{
 };
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream, Notice, NoticeLevel};
 use treasury_core::scope::{Scope, ScopeSupport, Scoping};
+use treasury_core::tx::Transactions;
 use treasury_core::{Error, ErrorKind, Result};
 use treasury_sql::SqlAnalyzer;
 
@@ -558,6 +559,10 @@ impl Session for MySqlSession {
     }
 
     fn scoping(&self) -> Option<&dyn Scoping> {
+        Some(self)
+    }
+
+    fn transactions(&self) -> Option<&dyn Transactions> {
         Some(self)
     }
 }

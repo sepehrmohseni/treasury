@@ -13,6 +13,7 @@ mod health;
 mod introspect;
 mod scope;
 mod session;
+mod tx;
 mod value;
 
 pub use session::MsSqlSession;

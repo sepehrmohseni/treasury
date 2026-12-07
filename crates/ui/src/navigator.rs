@@ -79,8 +79,14 @@ fn toggle(id: &ConnectionId) {
     }
 }
 
-/// Closes connection `id`. Its tabs stay, to run on it again once it is opened.
+/// Closes connection `id`, asking first what becomes of a transaction left open. Its tabs
+/// stay, to run on it again once it is opened.
 fn disconnect(id: ConnectionId) {
+    crate::tx::disconnect_asking(id, disconnect_now);
+}
+
+/// Closes connection `id` at once.
+pub fn disconnect_now(id: ConnectionId) {
     let state = ui();
     leptos::task::spawn_local(async move {
         let _ = ipc::call::<_, ()>("disconnect", &serde_json::json!({ "id": id })).await;

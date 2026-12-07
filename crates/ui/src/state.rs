@@ -80,6 +80,12 @@ pub enum Dialog {
     ClearHistory(ConnectionId),
     /// The command palette.
     Palette,
+    /// What becomes of the open transactions of `connections`, with the statements in each,
+    /// before disconnecting the one of them, or quitting.
+    EndTransactions {
+        connections: Vec<(ConnectionId, u32)>,
+        quit: bool,
+    },
     /// Closing a tab that holds work not saved anywhere else.
     CloseTab {
         tab: String,

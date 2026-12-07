@@ -11,6 +11,7 @@ use crate::health::{Metric, MetricSet};
 use crate::plan::{ExplainMode, Plan};
 use crate::schema::{ChildPage, ChildQuery, ObjectDetails, ObjectPath};
 use crate::scope::{ScopeSupport, Scoping};
+use crate::tx::Transactions;
 use async_trait::async_trait;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -211,6 +212,11 @@ pub trait Session: Send + Sync {
 
     /// Switching databases and schemas.
     fn scoping(&self) -> Option<&dyn Scoping> {
+        None
+    }
+
+    /// Transactions the user commits or rolls back.
+    fn transactions(&self) -> Option<&dyn Transactions> {
         None
     }
 }

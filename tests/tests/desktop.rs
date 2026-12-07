@@ -427,6 +427,49 @@ mod desktop {
             30,
         );
         s.wait_text(&cell(1, 2), "deux", 30);
+
+        // Manual commit: changes wait in a transaction until Commit or Roll back, and the
+        // toolbar counts them.
+        s.click_css(".toolbar .tx-mode");
+        s.wait_text(".toolbar .tx-mode", "Manual commit", 10);
+        s.wait_text(".toolbar .tx-count", "Nothing to commit", 10);
+        run(&s, "INSERT INTO public.smoke VALUES (99, 'pending')");
+        s.wait_text(&shown(".grid .message"), "1 row changed", 30);
+        s.wait_text(".toolbar .tx-count", "1 statement to commit", 10);
+        shot("11e-manual-commit");
+        // Leaving manual commit waits for the transaction to end.
+        s.click_css(".toolbar .tx-mode");
+        s.wait_text(
+            ".statusbar",
+            "Commit or roll back the open transaction first",
+            10,
+        );
+        s.click_css(".toolbar .tx-rollback");
+        s.wait_text(".statusbar", "Rolled back.", 10);
+        s.wait_text(".toolbar .tx-count", "Nothing to commit", 10);
+        run(&s, "SELECT count(*) AS n FROM public.smoke WHERE id = 99");
+        s.wait_text(&cell(1, 1), "0", 30);
+        run(&s, "INSERT INTO public.smoke VALUES (99, 'kept')");
+        s.wait_text(".toolbar .tx-count", "1 statement to commit", 30);
+        s.click_css(".toolbar .tx-commit");
+        s.wait_text(".statusbar", "Committed.", 10);
+        s.wait_text(".toolbar .tx-count", "Nothing to commit", 10);
+        // Inside the transaction, the rows a change touches are counted as they stand in it:
+        // the committed row and the one still waiting.
+        run(&s, "INSERT INTO public.smoke VALUES (100, 'held')");
+        s.wait_text(".toolbar .tx-count", "1 statement to commit", 30);
+        run(&s, "DELETE FROM public.smoke WHERE id >= 99");
+        s.wait_text(".dialog", "It changes 2 rows", 30);
+        s.click_css(".dialog .btn.primary");
+        s.wait_text(".toolbar .tx-count", "2 statements to commit", 30);
+        s.click_css(".toolbar .tx-commit");
+        s.wait_text(".toolbar .tx-count", "Nothing to commit", 10);
+        s.click_css(".toolbar .tx-mode");
+        s.wait_text(".toolbar .tx-mode", "Auto-commit", 10);
+        assert!(s.find(".toolbar .tx-count").is_none());
+        run(&s, "SELECT id, name FROM smoke ORDER BY id");
+        s.wait_text(&cell(1, 2), "deux", 30);
+
         s.click(&s.wait_item(".tab-strip .etab-title", "smoke", 10));
         // Properties again, then back to the SQL editor, which kept its text.
         s.click_css(".object-tabs .props-tab");
@@ -491,7 +534,7 @@ mod desktop {
         // the one shown holds text.
         s.click_css(".side-views .view-history");
         s.wait_text(".list.history", "SELECT 'second tab' AS note", 10);
-        s.keys(&s.wait("#history-search", 10), "insert into smoke");
+        s.keys(&s.wait("#history-search", 10), "insert into smoke one");
         s.wait_script(
             "const e = [...document.querySelectorAll('.list.history .entry-text')]; \
              return e.length === 1 && e[0].innerText.startsWith('INSERT INTO smoke')",
@@ -877,6 +920,29 @@ mod desktop {
         shot("18b-overview");
         s.click_css(".dialog.overview footer .btn.primary");
         s.wait_script("return !document.querySelector('.dialog.overview')", 10);
+
+        // Disconnecting with changes waiting for Commit asks what becomes of them.
+        s.click(&s.wait_item(".tab-strip .etab-title", "via-ssh / Query 1", 10));
+        s.wait_text(".toolbar .conn-picker", "via-ssh", 30);
+        s.click_css(".toolbar .tx-mode");
+        s.wait_text(".toolbar .tx-mode", "Manual commit", 10);
+        run(&s, "CREATE TABLE tx_probe (id int)");
+        s.wait_text(".toolbar .tx-count", "1 statement to commit", 30);
+        s.script_on(
+            &s.wait_item(".navigator > .item", "via-ssh", 10),
+            "arguments[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 200 }))",
+        );
+        s.click_css(".context-menu .m-disconnect");
+        s.wait_text(".dialog header", "Changes wait for Commit", 10);
+        s.wait_text(".dialog .tx-pending", "via-ssh: 1 statement", 10);
+        shot("18c-end-transaction");
+        s.click_css(".dialog .end-rollback");
+        s.wait_script("return !document.querySelector('.dialog')", 10);
+        s.wait_script(
+            "const e = [...document.querySelectorAll('.navigator > .item')].find(e => e.innerText.includes('via-ssh')); \
+             return e && !e.innerText.includes('Connected')",
+            30,
+        );
 
         // Deleting a connection asks first; the right-click menu edits it.
         s.script_on(

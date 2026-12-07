@@ -35,6 +35,7 @@ use treasury_core::schema::{
     ChildPage, ChildQuery, ColumnInfo, ObjectDetails, ObjectKind, ObjectNode, ObjectPath,
 };
 use treasury_core::scope::{Scope, ScopeChange, ScopeSupport, Scoping};
+use treasury_core::tx::{Transactions, TxStatus};
 use treasury_core::value::{Blob, Date, Value};
 use treasury_core::{Error, ErrorKind, Result};
 
@@ -50,6 +51,8 @@ pub struct MockServer {
     applied_in: Mutex<Vec<String>>,
     /// Every database a session was moved to by Treasury, in order.
     entered: Mutex<Vec<String>>,
+    /// `write` statements kept: run outside a transaction, or committed in one.
+    kept: AtomicU64,
 }
 
 /// The mock driver.
@@ -80,6 +83,11 @@ impl MockDriver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// How many `write` statements were kept: run outside a transaction, or committed.
+    pub fn kept(&self) -> u64 {
+        self.server.kept.load(Ordering::SeqCst)
     }
 
     /// Every changeset applied so far, oldest first.
@@ -129,6 +137,7 @@ impl Driver for MockDriver {
             read_only: AtomicBool::new(ctx.read_only),
             cancel: Arc::new(Notify::new()),
             database: Arc::new(Mutex::new("main".into())),
+            tx: Mutex::new(None),
         }))
     }
 }
@@ -141,6 +150,8 @@ struct MockSession {
     cancel: Arc<Notify>,
     /// The database statements run in.
     database: Arc<Mutex<String>>,
+    /// The open transaction: the `write` statements in it, and whether one failed in it.
+    tx: Mutex<Option<(u64, bool)>>,
 }
 
 /// The mock server's databases.
@@ -187,6 +198,15 @@ impl Analyzer for MockAnalyzer {
         } else if script.trim() == "rollback" {
             flags.transaction = Some(TxControl::Rollback);
             StatementClass::Read
+        } else if script.trim() == "begin" {
+            flags.transaction = Some(TxControl::Begin { read_write: None });
+            StatementClass::Read
+        } else if script.trim() == "commit" {
+            flags.transaction = Some(TxControl::Commit);
+            StatementClass::Read
+        } else if script.trim() == "boom" {
+            // A change the server refuses, which spoils an open transaction.
+            StatementClass::Write
         } else {
             StatementClass::Read
         };
@@ -233,7 +253,7 @@ impl Session for MockSession {
             cancel: CancelMethod::Native,
             health: true,
             edit: true,
-            transactions: false,
+            transactions: true,
             read_only: ReadOnlyEnforcement::Server,
             multiple_results: false,
             scope: Some(ScopeSupport {
@@ -298,6 +318,56 @@ impl Session for MockSession {
 
     fn scoping(&self) -> Option<&dyn Scoping> {
         Some(self)
+    }
+
+    fn transactions(&self) -> Option<&dyn Transactions> {
+        Some(self)
+    }
+}
+
+impl MockSession {
+    fn tx(&self) -> std::sync::MutexGuard<'_, Option<(u64, bool)>> {
+        self.tx.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends the open transaction, keeping its writes when `keep` and it did not fail.
+    fn end(&self, keep: bool) {
+        if let Some((writes, failed)) = self.tx().take()
+            && keep
+            && !failed
+        {
+            self.server.kept.fetch_add(writes, Ordering::SeqCst);
+        }
+    }
+}
+
+#[async_trait]
+impl Transactions for MockSession {
+    async fn status(&self) -> Result<TxStatus> {
+        self.alive()?;
+        Ok(match *self.tx() {
+            None => TxStatus::Idle,
+            Some((_, false)) => TxStatus::Open,
+            Some((_, true)) => TxStatus::Failed,
+        })
+    }
+
+    async fn begin(&self) -> Result<()> {
+        self.alive()?;
+        self.tx().get_or_insert((0, false));
+        Ok(())
+    }
+
+    async fn commit(&self) -> Result<()> {
+        self.alive()?;
+        self.end(true);
+        Ok(())
+    }
+
+    async fn rollback(&self) -> Result<()> {
+        self.alive()?;
+        self.end(false);
+        Ok(())
     }
 }
 
@@ -471,13 +541,46 @@ impl Execute for MockSession {
                         ErrorKind::ReadOnly,
                         "cannot execute in a read-only transaction",
                     ))
+                } else if matches!(*self.tx(), Some((_, true))) {
+                    fail(Error::new(
+                        ErrorKind::Server,
+                        "current transaction is aborted",
+                    ))
                 } else {
+                    match &mut *self.tx() {
+                        Some((writes, _)) => *writes += 1,
+                        None => {
+                            self.server.kept.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
                     stream::iter([Ok(ExecEvent::ResultEnd {
                         affected: Some(1),
                         truncated: false,
                     })])
                     .boxed()
                 }
+            }
+            "boom" => {
+                if let Some((_, failed)) = &mut *self.tx() {
+                    *failed = true;
+                }
+                fail(Error::new(ErrorKind::Server, "division by zero"))
+            }
+            "begin" => {
+                self.tx().get_or_insert((0, false));
+                stream::iter([Ok(ExecEvent::ResultEnd {
+                    affected: None,
+                    truncated: false,
+                })])
+                .boxed()
+            }
+            "commit" => {
+                self.end(true);
+                stream::iter([Ok(ExecEvent::ResultEnd {
+                    affected: None,
+                    truncated: false,
+                })])
+                .boxed()
             }
             // Like a server reporting a DDL statement: done, with a count of 0.
             "ddl" | "drop" => stream::iter([Ok(ExecEvent::ResultEnd {
@@ -528,11 +631,19 @@ impl Execute for MockSession {
                 }),
             ])
             .boxed(),
-            "setup" | "rollback" => stream::iter([Ok(ExecEvent::ResultEnd {
+            "setup" => stream::iter([Ok(ExecEvent::ResultEnd {
                 affected: None,
                 truncated: false,
             })])
             .boxed(),
+            "rollback" => {
+                self.end(false);
+                stream::iter([Ok(ExecEvent::ResultEnd {
+                    affected: None,
+                    truncated: false,
+                })])
+                .boxed()
+            }
             "where" => stream::iter([
                 Ok(ExecEvent::ResultStart(vec![Column::new(
                     "database",

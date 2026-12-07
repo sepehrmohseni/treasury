@@ -19,6 +19,7 @@ mod docker {
     use treasury_core::plan::ExplainMode;
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
     use treasury_core::scope::Scope;
+    use treasury_core::tx::TxStatus;
     use treasury_core::value::{Blob, Date, Json, Time, Timestamp, TimestampTz, Value};
     use treasury_core::{ErrorKind, Result};
     use treasury_driver_mysql::MySqlDriver;
@@ -356,6 +357,7 @@ mod docker {
         metrics_load(&my, s.as_ref()).await;
         the_session_moves_between_databases(s.as_ref()).await;
         results_filter_and_sort_on_the_server(s.as_ref()).await;
+        transactions_open_and_end(&my).await;
     }
 
     fn by(column: &str, descending: bool) -> Sort {
@@ -692,6 +694,61 @@ mod docker {
                 .unwrap(),
             vec![vec![Value::Text("three".into())]]
         );
+    }
+
+    /// The ids in `tx_t`, as session `s` sees them.
+    async fn tx_ids(s: &dyn Session) -> Vec<Vec<Value>> {
+        run(s, "SELECT id FROM tx_t ORDER BY id").await.unwrap()
+    }
+
+    fn ids(list: &[i64]) -> Vec<Vec<Value>> {
+        list.iter().map(|i| vec![Value::I64(*i)]).collect()
+    }
+
+    /// Manual commit mode's view of the session: a transaction it opens, one typed, and one
+    /// MySQL commits before a DDL statement, as another session sees their changes.
+    async fn transactions_open_and_end(my: &My) {
+        let s = my.session().await;
+        let other = my.session().await;
+        let tx = s.transactions().unwrap();
+        run(s.as_ref(), "CREATE TABLE tx_t (id BIGINT)")
+            .await
+            .unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        tx.begin().await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Open);
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (1)")
+            .await
+            .unwrap();
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[]));
+        tx.commit().await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[1]));
+
+        tx.begin().await.unwrap();
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (2)")
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[1]));
+
+        // DDL commits what is open first.
+        tx.begin().await.unwrap();
+        run(s.as_ref(), "INSERT INTO tx_t VALUES (3)")
+            .await
+            .unwrap();
+        run(s.as_ref(), "CREATE TABLE tx_t2 (id INT)")
+            .await
+            .unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        assert_eq!(tx_ids(other.as_ref()).await, ids(&[1, 3]));
+
+        // A typed START TRANSACTION and COMMIT are seen too.
+        run(s.as_ref(), "START TRANSACTION").await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Open);
+        run(s.as_ref(), "COMMIT").await.unwrap();
+        assert_eq!(tx.status().await.unwrap(), TxStatus::Idle);
+        run(s.as_ref(), "DROP TABLE tx_t, tx_t2").await.unwrap();
     }
 
     async fn edits_join_an_open_transaction(my: &My) {

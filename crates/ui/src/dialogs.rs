@@ -90,6 +90,10 @@ pub fn Dialogs() -> impl IntoView {
         Dialog::Overview(id) => {
             view! { <crate::overview::OverviewDialog connection=id /> }.into_any()
         }
+        Dialog::EndTransactions { connections, quit } => view! {
+            <crate::tx::EndTransactionsDialog connections=connections quit=quit />
+        }
+        .into_any(),
         Dialog::Generate { connection, node } => {
             view! { <crate::generate::GenerateDialog connection=connection node=node /> }.into_any()
         }
@@ -721,6 +725,13 @@ fn ConnectionForm(initial: ConnectionConfig) -> impl IntoView {
                         <label><input type="checkbox" prop:checked=move || cfg.with(|c| c.read_only)
                             on:change=move |ev| cfg.update(|c| c.read_only = event_target_checked(&ev)) />" Open read-only"</label>
                     </div>
+                    <Show when=move || cfg.with(|c| c.engine.family() == treasury_core::config::Family::Relational)>
+                        <div class="field">
+                            <span></span>
+                            <label><input type="checkbox" id="cf-manual-commit" prop:checked=move || cfg.with(|c| c.manual_commit)
+                                on:change=move |ev| cfg.update(|c| c.manual_commit = event_target_checked(&ev)) />" Commit manually: changes wait for Commit"</label>
+                        </div>
+                    </Show>
                     <div class="field">
                         <span></span>
                         // Until it is changed, production connections keep none and others do.
@@ -974,8 +985,23 @@ fn ReviewDialog(
             .await
             {
                 Ok(n) => {
-                    state.notice.set(Some(saved_text(n, expiry)));
+                    // In manual commit mode the edits wait in the transaction.
+                    let waiting = state.active.get_untracked().filter(|id| {
+                        state.live.with_untracked(|m| {
+                            m.get(id).is_some_and(|l| {
+                                l.capabilities.transactions && l.transaction.manual
+                            })
+                        })
+                    });
+                    let mut text = saved_text(n, expiry);
+                    if waiting.is_some() {
+                        text.push_str(" The changes wait for Commit.");
+                    }
+                    state.notice.set(Some(text));
                     state.saved.set(Some(result));
+                    if let Some(id) = state.active.get_untracked() {
+                        crate::tx::refresh(id);
+                    }
                     close();
                 }
                 Err(e) => {

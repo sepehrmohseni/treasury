@@ -18,6 +18,7 @@ mod scope;
 mod session;
 mod text;
 mod tls;
+mod tx;
 
 pub use session::PgSession;
 

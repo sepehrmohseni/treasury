@@ -15,6 +15,7 @@ mod health;
 mod introspect;
 mod session;
 mod tls;
+mod tx;
 mod value;
 
 pub use session::MySqlSession;

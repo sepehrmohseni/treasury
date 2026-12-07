@@ -61,6 +61,8 @@ pub struct Live {
     session_scope: tokio::sync::Mutex<Option<Scope>>,
     /// Where the second session is.
     meta_scope: tokio::sync::Mutex<Option<Scope>>,
+    /// Manual commit mode and the open transaction ([`tx`]).
+    tx: Mutex<tx::TxState>,
     _tunnel: Option<Tunnel>,
 }
 
@@ -304,6 +306,10 @@ impl Runtime {
             default_scope,
             session_scope: tokio::sync::Mutex::new(None),
             meta_scope: tokio::sync::Mutex::new(None),
+            tx: Mutex::new(tx::TxState {
+                manual: config.manual_commit,
+                ..tx::TxState::default()
+            }),
             _tunnel: tunnel,
         };
         // Both sessions open where the connection's settings put them.
@@ -376,11 +382,21 @@ impl Runtime {
 
     async fn count(&self, live: &Live, query: &str, scope: Option<&Scope>) -> Result<u64> {
         use futures::StreamExt;
-        let exec = live
-            .meta
+        // In an open transaction, the rows its own changes touched are counted as they stand
+        // in it, and the second session would wait for the locks it holds.
+        let side = if live.tx_open() {
+            scope::Side::Session
+        } else {
+            scope::Side::Meta
+        };
+        let session = match side {
+            scope::Side::Session => &live.session,
+            scope::Side::Meta => &live.meta,
+        };
+        let exec = session
             .execute()
             .ok_or_else(|| Error::unsupported("This connection cannot run statements."))?;
-        let _there = live.enter(scope::Side::Meta, scope).await?;
+        let _there = live.enter(side, scope).await?;
         let mut stream = exec
             .execute(ExecRequest::new(query).with_timeout(Duration::from_secs(30)))
             .await?;
@@ -570,6 +586,8 @@ impl Runtime {
         } else {
             live.enter(scope::Side::Session, scope).await?
         };
+        // In manual commit mode, a change waits in a transaction until Commit.
+        let counts = live.before(one.statement.class).await?;
         let history = self.start_history(&live.config, statement);
         let began = Instant::now();
         let started = match exec.execute(ExecRequest::new(text.clone())).await {
@@ -580,6 +598,7 @@ impl Runtime {
         };
         if started.is_ok() {
             scope::after(&live, &mut there, flags);
+            live.after(flags, counts, 1);
         } else {
             *there = None;
         }
@@ -917,6 +936,7 @@ mod copy;
 mod edit;
 mod scope;
 mod stats;
+mod tx;
 
 #[cfg(test)]
 mod tests;
