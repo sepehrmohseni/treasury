@@ -16,6 +16,7 @@ use treasury_core::analyze::{
     Projected, StatementClass,
 };
 use treasury_core::edit::TableRef;
+use treasury_core::scope::{Scope, ScopeChange};
 
 /// Splits `line` into words as redis-cli does.
 pub fn words(line: &str) -> Result<Vec<String>, String> {
@@ -453,6 +454,10 @@ fn verdict(table: &CommandTable, argv: &[String]) -> (StatementClass, Flags, Opt
         production_forbidden: FORBIDDEN_IN_PRODUCTION.contains(&name.as_str()),
         destructive: matches!(name.as_str(), "flushdb" | "flushall")
             .then_some(Destructive::Truncate),
+        scope: (name == "select").then(|| match argv.get(1).map(|n| n.parse::<u32>()) {
+            Some(Ok(n)) if argv.len() == 2 => ScopeChange::To(Scope::database(n.to_string())),
+            _ => ScopeChange::Unknown,
+        }),
         ..Flags::default()
     };
     if UNSUPPORTED.contains(&name.as_str()) {
@@ -685,6 +690,17 @@ mod tests {
     fn class(t: &CommandTable, line: &str) -> (StatementClass, Flags) {
         let (c, f, _) = verdict(t, &w(line));
         (c, f)
+    }
+
+    #[test]
+    fn select_moves_the_session_to_another_database() {
+        let t = table();
+        assert_eq!(
+            class(&t, "SELECT 3").1.scope,
+            Some(ScopeChange::To(Scope::database("3")))
+        );
+        assert_eq!(class(&t, "select x").1.scope, Some(ScopeChange::Unknown));
+        assert_eq!(class(&t, "GET k").1.scope, None);
     }
 
     #[test]

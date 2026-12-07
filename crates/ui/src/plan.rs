@@ -152,10 +152,13 @@ pub fn explain(tab: &str, statement: String, analyze: bool) {
         state: PlanState::Reading,
     }));
     out.plan_shown.set(true);
+    let scope = crate::tabs::scope_of(tab);
     leptos::task::spawn_local(async move {
         let reply = ipc::call::<_, Plan>(
             "explain",
-            &serde_json::json!({ "id": connection, "statement": statement, "analyze": analyze }),
+            &serde_json::json!({
+                "id": connection, "statement": statement, "analyze": analyze, "scope": scope,
+            }),
         )
         .await;
         out.plan.update(|p| {

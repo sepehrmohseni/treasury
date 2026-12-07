@@ -82,11 +82,11 @@ async fn finish(rt: &Runtime, rid: u64) -> ExecutionStatus {
 async fn reads_run_and_are_remembered() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
-    let p = f.rt.prepare(&c.id, "rows 25").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 25", None).await.unwrap();
     assert_eq!(p.class, StatementClass::Read);
     assert!(p.refused.is_none() && p.name_required.is_none());
     let rid =
-        f.rt.run(&c.id, "rows 25", p.token, None, true)
+        f.rt.run(&c.id, "rows 25", None, p.token, None, true)
             .await
             .unwrap();
     let w = f.rt.window(rid, 0, 0, 10).await.unwrap();
@@ -108,9 +108,9 @@ async fn reads_run_and_are_remembered() {
 async fn a_statement_can_be_read_to_its_end() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
-    let p = f.rt.prepare(&c.id, "rows 2500").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 2500", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "rows 2500", p.token, None, false)
+        f.rt.run(&c.id, "rows 2500", None, p.token, None, false)
             .await
             .unwrap();
     let status = f.rt.finish(rid).await.unwrap();
@@ -123,9 +123,9 @@ async fn a_statement_can_be_read_to_its_end() {
     assert_eq!(w.rows.len(), 100);
 
     // A failure is in the status.
-    let p = f.rt.prepare(&c.id, "syntax x").await.unwrap();
+    let p = f.rt.prepare(&c.id, "syntax x", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "syntax x", p.token, None, false)
+        f.rt.run(&c.id, "syntax x", None, p.token, None, false)
             .await
             .unwrap();
     let status = f.rt.finish(rid).await.unwrap();
@@ -137,9 +137,9 @@ async fn a_statement_can_be_read_to_its_end() {
 async fn results_closed_before_the_end_are_remembered() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
-    let p = f.rt.prepare(&c.id, "rows 25").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 25", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "rows 25", p.token, None, true)
+        f.rt.run(&c.id, "rows 25", None, p.token, None, true)
             .await
             .unwrap();
     // In the history from the start, as it runs.
@@ -156,9 +156,9 @@ async fn results_closed_before_the_end_are_remembered() {
     assert!(done[0].rows.is_some_and(|n| n >= 10), "{:?}", done[0].rows);
 
     // Cancelled by the user, then closed.
-    let p = f.rt.prepare(&c.id, "rows 25").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 25", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "rows 25", p.token, None, true)
+        f.rt.run(&c.id, "rows 25", None, p.token, None, true)
             .await
             .unwrap();
     f.rt.cancel(rid).await.unwrap();
@@ -169,9 +169,9 @@ async fn results_closed_before_the_end_are_remembered() {
     );
 
     // Refused by the server.
-    let p = f.rt.prepare(&c.id, "syntax x").await.unwrap();
+    let p = f.rt.prepare(&c.id, "syntax x", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "syntax x", p.token, None, true)
+        f.rt.run(&c.id, "syntax x", None, p.token, None, true)
             .await
             .unwrap();
     assert!(f.rt.window(rid, 0, 0, 10).await.is_err());
@@ -181,8 +181,8 @@ async fn results_closed_before_the_end_are_remembered() {
     );
 
     // Still open when Treasury quits.
-    let p = f.rt.prepare(&c.id, "rows 3").await.unwrap();
-    f.rt.run(&c.id, "rows 3", p.token, None, true)
+    let p = f.rt.prepare(&c.id, "rows 3", None).await.unwrap();
+    f.rt.run(&c.id, "rows 3", None, p.token, None, true)
         .await
         .unwrap();
     f.rt.close_all();
@@ -194,21 +194,21 @@ async fn results_closed_before_the_end_are_remembered() {
 async fn production_is_read_only_until_unlocked() {
     let f = runtime();
     let c = open(&f.rt, Environment::Production).await;
-    let p = f.rt.prepare(&c.id, "write 1").await.unwrap();
+    let p = f.rt.prepare(&c.id, "write 1", None).await.unwrap();
     assert!(p.refused.is_some(), "{p:?}");
     // The review is repeated when running: a refused statement cannot be forced.
     assert_eq!(
-        f.rt.run(&c.id, "write 1", p.token, None, true)
+        f.rt.run(&c.id, "write 1", None, p.token, None, true)
             .await
             .unwrap_err()
             .kind,
         ErrorKind::Guard
     );
     f.rt.unlock_writes(&c.id).await.unwrap();
-    let p = f.rt.prepare(&c.id, "write 1").await.unwrap();
+    let p = f.rt.prepare(&c.id, "write 1", None).await.unwrap();
     assert!(p.refused.is_none(), "{p:?}");
     let rid =
-        f.rt.run(&c.id, "write 1", p.token, None, true)
+        f.rt.run(&c.id, "write 1", None, p.token, None, true)
             .await
             .unwrap();
     let status = finish(&f.rt, rid).await;
@@ -221,7 +221,7 @@ async fn production_is_read_only_until_unlocked() {
 async fn what_throws_data_away_runs_only_after_a_yes() {
     let f = runtime();
     let c = open(&f.rt, Environment::Local).await;
-    let p = f.rt.prepare(&c.id, "drop numbers").await.unwrap();
+    let p = f.rt.prepare(&c.id, "drop numbers", None).await.unwrap();
     assert_eq!(
         p.confirm.as_deref(),
         Some("It drops what it names, and everything in it.")
@@ -229,16 +229,16 @@ async fn what_throws_data_away_runs_only_after_a_yes() {
     assert!(p.refused.is_none() && p.name_required.is_none(), "{p:?}");
     // The review is repeated when running: without the yes, nothing runs.
     assert_eq!(
-        f.rt.run(&c.id, "drop numbers", p.token, None, false)
+        f.rt.run(&c.id, "drop numbers", None, p.token, None, false)
             .await
             .unwrap_err()
             .kind,
         ErrorKind::Guard
     );
-    let p = f.rt.prepare(&c.id, "drop numbers").await.unwrap();
+    let p = f.rt.prepare(&c.id, "drop numbers", None).await.unwrap();
     f.rt.acknowledge(p.token).unwrap();
     let rid =
-        f.rt.run(&c.id, "drop numbers", p.token, None, false)
+        f.rt.run(&c.id, "drop numbers", None, p.token, None, false)
             .await
             .unwrap();
     assert!(finish(&f.rt, rid).await.error.is_none());
@@ -248,7 +248,7 @@ async fn what_throws_data_away_runs_only_after_a_yes() {
         ErrorKind::Guard
     );
     // Everyday statements ask nothing.
-    let p = f.rt.prepare(&c.id, "ddl create").await.unwrap();
+    let p = f.rt.prepare(&c.id, "ddl create", None).await.unwrap();
     assert!(p.confirm.is_none(), "{p:?}");
 }
 
@@ -256,21 +256,21 @@ async fn what_throws_data_away_runs_only_after_a_yes() {
 async fn reviews_are_single_use_and_tied_to_the_statement() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
-    let p = f.rt.prepare(&c.id, "rows 1").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 1", None).await.unwrap();
     assert_eq!(
-        f.rt.run(&c.id, "rows 2", p.token, None, true)
+        f.rt.run(&c.id, "rows 2", None, p.token, None, true)
             .await
             .unwrap_err()
             .kind,
         ErrorKind::Guard,
         "a different statement must not run under another's review"
     );
-    let p = f.rt.prepare(&c.id, "rows 1").await.unwrap();
-    f.rt.run(&c.id, "rows 1", p.token, None, true)
+    let p = f.rt.prepare(&c.id, "rows 1", None).await.unwrap();
+    f.rt.run(&c.id, "rows 1", None, p.token, None, true)
         .await
         .unwrap();
     assert_eq!(
-        f.rt.run(&c.id, "rows 1", p.token, None, true)
+        f.rt.run(&c.id, "rows 1", None, p.token, None, true)
             .await
             .unwrap_err()
             .kind,
@@ -278,7 +278,7 @@ async fn reviews_are_single_use_and_tied_to_the_statement() {
         "a review is used once"
     );
     assert_eq!(
-        f.rt.run(&c.id, "rows 1", 999_999, None, true)
+        f.rt.run(&c.id, "rows 1", None, 999_999, None, true)
             .await
             .unwrap_err()
             .kind,
@@ -291,17 +291,17 @@ async fn the_row_limit_stops_reading() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
     f.rt.store().set_setting("row_limit", &50u64).unwrap();
-    let p = f.rt.prepare(&c.id, "rows 500").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 500", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "rows 500", p.token, None, true)
+        f.rt.run(&c.id, "rows 500", None, p.token, None, true)
             .await
             .unwrap();
     let status = finish(&f.rt, rid).await;
     assert_eq!(status.sets[0].rows, 50);
     assert!(status.sets[0].limited);
-    let p = f.rt.prepare(&c.id, "rows 500").await.unwrap();
+    let p = f.rt.prepare(&c.id, "rows 500", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "rows 500", p.token, None, false)
+        f.rt.run(&c.id, "rows 500", None, p.token, None, false)
             .await
             .unwrap();
     assert_eq!(finish(&f.rt, rid).await.sets[0].rows, 500);
@@ -311,9 +311,9 @@ async fn the_row_limit_stops_reading() {
 async fn cancel_stops_a_running_statement() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
-    let p = f.rt.prepare(&c.id, "sleep 30").await.unwrap();
+    let p = f.rt.prepare(&c.id, "sleep 30", None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, "sleep 30", p.token, None, true)
+        f.rt.run(&c.id, "sleep 30", None, p.token, None, true)
             .await
             .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -327,9 +327,9 @@ async fn only_writes_report_rows_changed() {
     let f = runtime();
     let c = open(&f.rt, Environment::Local).await;
     for (statement, affected) in [("ddl", None), ("write 1", Some(1))] {
-        let p = f.rt.prepare(&c.id, statement).await.unwrap();
+        let p = f.rt.prepare(&c.id, statement, None).await.unwrap();
         let rid =
-            f.rt.run(&c.id, statement, p.token, None, true)
+            f.rt.run(&c.id, statement, None, p.token, None, true)
                 .await
                 .unwrap();
         let status = finish(&f.rt, rid).await;
@@ -339,9 +339,9 @@ async fn only_writes_report_rows_changed() {
 
 /// Runs `statement` to its end and returns the result's id.
 async fn run_all(f: &Fixture, c: &ConnectionConfig, statement: &str) -> u64 {
-    let p = f.rt.prepare(&c.id, statement).await.unwrap();
+    let p = f.rt.prepare(&c.id, statement, None).await.unwrap();
     let rid =
-        f.rt.run(&c.id, statement, p.token, None, true)
+        f.rt.run(&c.id, statement, None, p.token, None, true)
             .await
             .unwrap();
     finish(&f.rt, rid).await;
@@ -561,6 +561,36 @@ async fn one_value_is_read_in_full_for_the_viewer() {
 }
 
 #[tokio::test]
+async fn xml_and_binary_values_are_laid_out_for_the_viewer() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let rid = run_all(&f, &c, "inspect").await;
+    let xml = f.rt.cell_view(rid, 0, 0, 0).await.unwrap();
+    assert_eq!(xml.xml.as_deref(), Some("<a>\n  <b>1</b>\n</a>"));
+    assert!(xml.dump.is_none() && xml.image.is_none());
+    let png = f.rt.cell_view(rid, 0, 0, 1).await.unwrap();
+    assert_eq!(png.bytes, Some(16));
+    assert!(
+        png.image
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,iVBORw0KGgo")),
+        "{:?}",
+        png.image
+    );
+    assert!(
+        png.dump
+            .as_deref()
+            .is_some_and(|d| d.contains("|.PNG........IHDR|"))
+    );
+    let raw = f.rt.cell_view(rid, 0, 0, 2).await.unwrap();
+    assert!(raw.image.is_none() && raw.xml.is_none());
+    assert_eq!(
+        raw.dump.as_deref(),
+        Some("00000000  00 01 02                                          |...|\n")
+    );
+}
+
+#[tokio::test]
 async fn selection_figures_add_up_the_rows_read() {
     let f = runtime();
     let c = open(&f.rt, Environment::Development).await;
@@ -668,23 +698,23 @@ async fn plans_are_read_on_the_read_only_session_and_only_reads_are_measured() {
             .find(|(k, _)| k == "Session")
             .map(|(_, v)| v.clone())
     };
-    let read = f.rt.explain(&c.id, "rows 5", true).await.unwrap();
+    let read = f.rt.explain(&c.id, "rows 5", None, true).await.unwrap();
     assert_eq!(read.mode, ExplainMode::Analyze);
     assert_eq!(read.root.actual_rows, Some(7.0));
     assert_eq!(session(&read).as_deref(), Some("read-only"));
     // A statement that could write is never run to measure it, only estimated.
-    let write = f.rt.explain(&c.id, "write 1", true).await.unwrap();
+    let write = f.rt.explain(&c.id, "write 1", None, true).await.unwrap();
     assert_eq!(write.mode, ExplainMode::Estimate);
     assert_eq!(write.root.actual_rows, None);
-    let ddl = f.rt.explain(&c.id, "ddl x", true).await.unwrap();
+    let ddl = f.rt.explain(&c.id, "ddl x", None, true).await.unwrap();
     assert_eq!(ddl.mode, ExplainMode::Estimate);
     // Not asked to measure: the estimate.
-    let estimate = f.rt.explain(&c.id, "rows 5", false).await.unwrap();
+    let estimate = f.rt.explain(&c.id, "rows 5", None, false).await.unwrap();
     assert_eq!(estimate.mode, ExplainMode::Estimate);
     f.rt.cancel_explain(&c.id).await.unwrap();
     // A closed connection has no plans.
     f.rt.disconnect(&c.id).await;
-    assert!(f.rt.explain(&c.id, "rows 5", false).await.is_err());
+    assert!(f.rt.explain(&c.id, "rows 5", None, false).await.is_err());
 }
 
 #[tokio::test]
@@ -702,4 +732,89 @@ async fn the_overview_reads_light_figures_then_heavy_ones() {
     assert_eq!(heavy[0].id, "largest_tables");
     f.driver.restart();
     assert!(f.rt.metrics(&c.id, MetricSet::Light).await.is_err());
+}
+
+/// Runs `statement` to its end in the tab scope `scope`.
+async fn run_in(f: &Fixture, c: &ConnectionConfig, statement: &str, scope: Option<&Scope>) -> u64 {
+    let p = f.rt.prepare(&c.id, statement, scope).await.unwrap();
+    let rid =
+        f.rt.run(&c.id, statement, scope, p.token, None, true)
+            .await
+            .unwrap();
+    finish(&f.rt, rid).await;
+    rid
+}
+
+/// The database a statement of a tab in `scope` runs in.
+async fn database_of(f: &Fixture, c: &ConnectionConfig, scope: Option<&Scope>) -> String {
+    let rid = run_in(f, c, "where", scope).await;
+    let w = f.rt.window(rid, 0, 0, 1).await.unwrap();
+    match &w.rows[0][0] {
+        Value::Text(t) => t.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn each_tab_works_in_its_own_database() {
+    let f = runtime();
+    let c = open(&f.rt, Environment::Development).await;
+    let live = f.rt.live(&c.id).await.unwrap();
+    assert_eq!(live.default_scope, Some(Scope::database("main")));
+    let choices = f.rt.scopes(&c.id).await.unwrap();
+    assert_eq!(choices.databases, ["main", "sales"]);
+    assert!(choices.schemas.is_empty());
+
+    let sales = Scope::database("sales");
+    // A tab that chose nothing works where the connection opened; nothing is switched for it.
+    assert_eq!(database_of(&f, &c, None).await, "main");
+    assert!(f.driver.entered().is_empty());
+    // Tabs take turns on the shared session, each in its own database, which is switched only
+    // when the last statement ran elsewhere.
+    assert_eq!(database_of(&f, &c, Some(&sales)).await, "sales");
+    assert_eq!(database_of(&f, &c, Some(&sales)).await, "sales");
+    assert_eq!(database_of(&f, &c, None).await, "main");
+    assert_eq!(f.driver.entered(), ["sales", "main"]);
+
+    // A statement reviewed in one database does not run in another.
+    let p = f.rt.prepare(&c.id, "rows 1", Some(&sales)).await.unwrap();
+    let err =
+        f.rt.run(&c.id, "rows 1", None, p.token, None, true)
+            .await
+            .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Guard);
+
+    // `use sales` typed in a tab moves the session there, and the tab follows: its next
+    // statement, now in "sales", needs no switch.
+    let p = f.rt.prepare(&c.id, "use sales", None).await.unwrap();
+    assert_eq!(p.enters, Some(sales.clone()));
+    let before = f.driver.entered().len();
+    run_in(&f, &c, "use sales", None).await;
+    assert_eq!(database_of(&f, &c, Some(&sales)).await, "sales");
+    assert_eq!(f.driver.entered().len(), before);
+    // After a rollback Treasury cannot tell where the session is, so it moves it again.
+    run_in(&f, &c, "rollback", Some(&sales)).await;
+    assert_eq!(database_of(&f, &c, Some(&sales)).await, "sales");
+    assert_eq!(f.driver.entered().len(), before + 1);
+    // A database the server does not have fails the statement, and nothing runs.
+    let nowhere = Scope::database("nowhere");
+    let p = f.rt.prepare(&c.id, "where", Some(&nowhere)).await.unwrap();
+    assert!(
+        f.rt.run(&c.id, "where", Some(&nowhere), p.token, None, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(database_of(&f, &c, None).await, "main");
+
+    // Edits go to the database their rows came from, even after another tab moved the session.
+    let rid = run_in(&f, &c, "rows 3", Some(&sales)).await;
+    assert_eq!(database_of(&f, &c, None).await, "main");
+    let edits = RowEdits {
+        cells: vec![cell(0, Some("10"))],
+        deletes: vec![],
+        inserts: vec![],
+        expire: None,
+    };
+    f.rt.edit_apply(rid, 0, &edits).await.unwrap();
+    assert_eq!(f.driver.applied_in(), ["sales"]);
 }

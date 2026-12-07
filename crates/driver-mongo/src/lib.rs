@@ -13,6 +13,7 @@ mod explain;
 mod health;
 mod introspect;
 pub mod lang;
+mod scope;
 mod session;
 mod value;
 

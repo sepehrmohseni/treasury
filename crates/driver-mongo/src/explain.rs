@@ -85,7 +85,7 @@ pub(crate) fn parse(reply: &Document, mode: ExplainMode) -> Result<Plan> {
 #[async_trait]
 impl Explain for MongoSession {
     async fn explain(&self, statement: &str, mode: ExplainMode) -> Result<Plan> {
-        let (db, mut command) = parse_command(statement, &self.database)?;
+        let (db, mut command) = parse_command(statement, &self.default_db())?;
         command.remove("comment");
         let verbosity = match mode {
             ExplainMode::Estimate => "queryPlanner",

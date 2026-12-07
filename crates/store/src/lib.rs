@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use treasury_core::config::{ConnectionConfig, ConnectionId};
 use treasury_core::health::Metric;
+use treasury_core::scope::Scope;
 use treasury_vault::{Sealer, SecretStore};
 use zeroize::Zeroizing;
 
@@ -180,6 +181,8 @@ pub struct TabState {
     pub cursor: i64,
     /// The saved query the tab was opened from.
     pub saved_query: Option<String>,
+    /// The database and schema the tab works in.
+    pub scope: Option<Scope>,
 }
 
 /// The local database.
@@ -603,7 +606,7 @@ impl Store {
         let rows: Vec<(TabState, Vec<u8>)> = {
             let conn = self.lock();
             let mut st = conn.prepare(
-                "SELECT id, position, connection_id, title, text, cursor, saved_query FROM tabs ORDER BY position",
+                "SELECT id, position, connection_id, title, text, cursor, saved_query, scope FROM tabs ORDER BY position",
             )?;
             let mapped = st.query_map([], |r| {
                 let tab = TabState {
@@ -614,6 +617,11 @@ impl Store {
                     text: String::new(),
                     cursor: r.get(5)?,
                     saved_query: r.get(6)?,
+                    // A scope this version cannot read is dropped: the tab opens in the
+                    // connection's own.
+                    scope: r
+                        .get::<_, Option<String>>(7)?
+                        .and_then(|j| serde_json::from_str(&j).ok()),
                 };
                 Ok((tab, r.get(4)?))
             })?;
@@ -632,12 +640,18 @@ impl Store {
     /// Saves one tab. Called on every pause in typing, so the text survives a crash.
     pub fn save_tab(&self, t: &TabState) -> Result<()> {
         let sealed = self.seal(TAB_CTX, &t.text)?;
+        let scope = t
+            .scope
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| StoreError::Decode("tab scope"))?;
         self.lock().execute(
-            "INSERT INTO tabs (id, position, connection_id, title, text, cursor, saved_query)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO tabs (id, position, connection_id, title, text, cursor, saved_query, scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (id) DO UPDATE SET position = excluded.position,
                connection_id = excluded.connection_id, title = excluded.title, text = excluded.text,
-               cursor = excluded.cursor, saved_query = excluded.saved_query",
+               cursor = excluded.cursor, saved_query = excluded.saved_query, scope = excluded.scope",
             params![
                 t.id,
                 t.position,
@@ -645,7 +659,8 @@ impl Store {
                 t.title,
                 sealed,
                 t.cursor,
-                t.saved_query
+                t.saved_query,
+                scope
             ],
         )?;
         Ok(())

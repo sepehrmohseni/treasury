@@ -109,6 +109,7 @@ fn rows_sealed_under_another_key_are_left_out_of_lists() {
         text: format!("select '{id}'"),
         cursor: 0,
         saved_query: None,
+        scope: None,
     };
     // A session whose key was lost (no keychain), then one with a new key.
     let old_key = random_key().unwrap();
@@ -281,6 +282,7 @@ fn tabs_round_trip_and_close() {
         text: "select 1;\n-- unsaved work".into(),
         cursor: 9,
         saved_query: None,
+        scope: Some(Scope::database("shop")),
     };
     s.save_tab(&t).unwrap();
     let mut t2 = t.clone();
@@ -344,6 +346,30 @@ fn migrations_are_idempotent() {
     let key = random_key().unwrap();
     Store::open(&path, Sealer::new(key.clone())).unwrap();
     Store::open(&path, Sealer::new(key)).unwrap();
+}
+
+#[test]
+fn a_database_from_the_first_version_gains_tab_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(crate::db::MIGRATIONS[0]).unwrap();
+        c.execute_batch("PRAGMA user_version = 1").unwrap();
+    }
+    let s = Store::open(&path, Sealer::new(random_key().unwrap())).unwrap();
+    let t = TabState {
+        id: "t1".into(),
+        position: 0,
+        connection: Some(ConnectionId("c".into())),
+        title: "Query 1".into(),
+        text: "select 1".into(),
+        cursor: 0,
+        saved_query: None,
+        scope: Some(Scope::schema("sales")),
+    };
+    s.save_tab(&t).unwrap();
+    assert_eq!(s.tabs().unwrap(), vec![t]);
 }
 
 #[test]

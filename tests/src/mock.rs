@@ -2,7 +2,9 @@
 //!
 //! It understands a few commands: `rows N` (N integers counting from 1, produced lazily),
 //! `sleep S` (cancellable), `syntax` (a syntax error at position 3), `write` (refused while
-//! read-only), `denied` (a permission error) and `types` (one row of assorted values).
+//! read-only), `denied` (a permission error), `types` (one row of assorted values), `where`
+//! (the session's database), `use D` (moves the session to database `main` or `sales`) and
+//! `rollback`.
 //!
 //! The rows of `rows N` come from a table `numbers` keyed by its column `n`, so they can be
 //! edited; applied changes are kept for the test to read back.
@@ -16,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use treasury_core::analyze::{
     Analyzer, Classified, CountPlan, Destructive, EditSource, Flags, LimitPlan, Placeholder,
-    Projected, StatementClass,
+    Projected, StatementClass, TxControl,
 };
 use treasury_core::config::{ConnectionConfig, Endpoint, Engine, SecretSlot};
 use treasury_core::driver::{
@@ -32,7 +34,8 @@ use treasury_core::plan::{ExplainMode, Plan, PlanNode};
 use treasury_core::schema::{
     ChildPage, ChildQuery, ColumnInfo, ObjectDetails, ObjectKind, ObjectNode, ObjectPath,
 };
-use treasury_core::value::{Date, Value};
+use treasury_core::scope::{Scope, ScopeChange, ScopeSupport, Scoping};
+use treasury_core::value::{Blob, Date, Value};
 use treasury_core::{Error, ErrorKind, Result};
 
 /// The password the mock accepts.
@@ -43,6 +46,10 @@ pub const PASSWORD: &str = "right";
 pub struct MockServer {
     generation: AtomicU64,
     applied: Mutex<Vec<Changeset>>,
+    /// The database each changeset was applied in.
+    applied_in: Mutex<Vec<String>>,
+    /// Every database a session was moved to by Treasury, in order.
+    entered: Mutex<Vec<String>>,
 }
 
 /// The mock driver.
@@ -55,6 +62,24 @@ impl MockDriver {
     /// Simulates a server restart: every open session loses its connection.
     pub fn restart(&self) {
         self.server.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The database of each changeset applied so far, oldest first.
+    pub fn applied_in(&self) -> Vec<String> {
+        self.server
+            .applied_in
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Every database Treasury moved a session to, oldest first.
+    pub fn entered(&self) -> Vec<String> {
+        self.server
+            .entered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Every changeset applied so far, oldest first.
@@ -103,6 +128,7 @@ impl Driver for MockDriver {
             closed: AtomicBool::new(false),
             read_only: AtomicBool::new(ctx.read_only),
             cancel: Arc::new(Notify::new()),
+            database: Arc::new(Mutex::new("main".into())),
         }))
     }
 }
@@ -113,9 +139,21 @@ struct MockSession {
     closed: AtomicBool,
     read_only: AtomicBool,
     cancel: Arc<Notify>,
+    /// The database statements run in.
+    database: Arc<Mutex<String>>,
 }
 
+/// The mock server's databases.
+const DATABASES: &[&str] = &["main", "sales"];
+
 impl MockSession {
+    fn database(&self) -> String {
+        self.database
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn alive(&self) -> Result<()> {
         if self.closed.load(Ordering::SeqCst)
             || self.server.generation.load(Ordering::SeqCst) != self.generation
@@ -143,6 +181,12 @@ impl Analyzer for MockAnalyzer {
             // Like DROP TABLE: it throws data away.
             flags.destructive = Some(Destructive::Drop);
             StatementClass::Ddl
+        } else if let Some(db) = script.trim().strip_prefix("use ") {
+            flags.scope = Some(ScopeChange::To(Scope::database(db.trim())));
+            StatementClass::Read
+        } else if script.trim() == "rollback" {
+            flags.transaction = Some(TxControl::Rollback);
+            StatementClass::Read
         } else {
             StatementClass::Read
         };
@@ -192,6 +236,10 @@ impl Session for MockSession {
             transactions: false,
             read_only: ReadOnlyEnforcement::Server,
             multiple_results: false,
+            scope: Some(ScopeSupport {
+                databases: true,
+                schemas: false,
+            }),
         }
     }
 
@@ -246,6 +294,46 @@ impl Session for MockSession {
 
     fn health(&self) -> Option<&dyn Health> {
         Some(self)
+    }
+
+    fn scoping(&self) -> Option<&dyn Scoping> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl Scoping for MockSession {
+    async fn databases(&self) -> Result<Vec<String>> {
+        self.alive()?;
+        Ok(DATABASES.iter().map(|d| (*d).to_owned()).collect())
+    }
+
+    async fn schemas(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    async fn current(&self) -> Result<Scope> {
+        self.alive()?;
+        Ok(Scope::database(self.database()))
+    }
+
+    async fn enter(&self, scope: &Scope) -> Result<()> {
+        self.alive()?;
+        if let Some(db) = &scope.database {
+            if !DATABASES.contains(&db.as_str()) {
+                return Err(Error::new(
+                    ErrorKind::Server,
+                    format!("unknown database {db}"),
+                ));
+            }
+            db.clone_into(&mut self.database.lock().unwrap_or_else(PoisonError::into_inner));
+            self.server
+                .entered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(db.clone());
+        }
+        Ok(())
     }
 }
 
@@ -422,11 +510,58 @@ impl Execute for MockSession {
                 }),
             ])
             .boxed(),
-            "setup" => stream::iter([Ok(ExecEvent::ResultEnd {
+            // Values the viewer lays out: XML, and binary data that is an image.
+            "inspect" => stream::iter([
+                Ok(ExecEvent::ResultStart(vec![
+                    Column::new("x", "xml", ValueKind::Text),
+                    Column::new("png", "bytea", ValueKind::Binary),
+                    Column::new("raw", "bytea", ValueKind::Binary),
+                ])),
+                Ok(ExecEvent::Rows(vec![vec![
+                    Value::Text("<a><b>1</b></a>".into()),
+                    Value::Bytes(Blob::full(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec())),
+                    Value::Bytes(Blob::full(vec![0, 1, 2])),
+                ]])),
+                Ok(ExecEvent::ResultEnd {
+                    affected: None,
+                    truncated: false,
+                }),
+            ])
+            .boxed(),
+            "setup" | "rollback" => stream::iter([Ok(ExecEvent::ResultEnd {
                 affected: None,
                 truncated: false,
             })])
             .boxed(),
+            "where" => stream::iter([
+                Ok(ExecEvent::ResultStart(vec![Column::new(
+                    "database",
+                    "text",
+                    ValueKind::Text,
+                )])),
+                Ok(ExecEvent::Rows(vec![vec![Value::Text(self.database())]])),
+                Ok(ExecEvent::ResultEnd {
+                    affected: None,
+                    truncated: false,
+                }),
+            ])
+            .boxed(),
+            "use" => {
+                let db = req.text.split_whitespace().nth(1).unwrap_or("").to_owned();
+                if DATABASES.contains(&db.as_str()) {
+                    *self.database.lock().unwrap_or_else(PoisonError::into_inner) = db;
+                    stream::iter([Ok(ExecEvent::ResultEnd {
+                        affected: None,
+                        truncated: false,
+                    })])
+                    .boxed()
+                } else {
+                    fail(Error::new(
+                        ErrorKind::Server,
+                        format!("unknown database {db}"),
+                    ))
+                }
+            }
             _ => fail(Error::new(
                 ErrorKind::Syntax,
                 format!("unknown command {cmd}"),
@@ -510,6 +645,11 @@ impl Edit for MockSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(changes.clone());
+        self.server
+            .applied_in
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.database());
         Ok(changes.changes.len() as u64)
     }
 

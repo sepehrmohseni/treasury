@@ -54,6 +54,19 @@ pub fn source(rules: &Rules, statement: &str) -> Result<EditSource, String> {
     if !from.joins.is_empty() {
         return Err(ONE_TABLE.into());
     }
+    if let TableFactor::Derived {
+        lateral: false,
+        subquery,
+        sample: None,
+        ..
+    } = &from.relation
+        && let [SelectItem::Wildcard(opts)] = select.projection.as_slice()
+        && plain_star(opts)
+    {
+        // `SELECT * FROM (query) AS x WHERE ... ORDER BY ...`, as a sorted or filtered result
+        // reads: each of its rows is a row of the query, so the query decides.
+        return source(rules, &subquery.to_string());
+    }
     let TableFactor::Table {
         name,
         alias,
@@ -130,6 +143,16 @@ fn star(opts: &WildcardAdditionalOptions) -> Result<Projected, String> {
     Ok(Projected::AllColumns)
 }
 
+/// A `*` that keeps every column as it is.
+fn plain_star(opts: &WildcardAdditionalOptions) -> bool {
+    opts.opt_ilike.is_none()
+        && opts.opt_exclude.is_none()
+        && opts.opt_except.is_none()
+        && opts.opt_replace.is_none()
+        && opts.opt_rename.is_none()
+        && opts.opt_alias.is_none()
+}
+
 fn idents(name: &ObjectName) -> Option<Vec<&Ident>> {
     name.0.iter().map(ObjectNamePart::as_ident).collect()
 }
@@ -197,6 +220,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sorted_or_filtered_result_is_edited_as_its_query() {
+        let text = crate::narrow::refine(
+            SqlDialect::Postgres,
+            "SELECT id, upper(note) FROM shop.orders",
+            "id > 3",
+            &[crate::narrow::Sort {
+                column: "id".into(),
+                descending: true,
+            }],
+        )
+        .unwrap();
+        let s = ok(SqlDialect::Postgres, &text);
+        assert_eq!(s.table.table, "orders");
+        assert_eq!(s.items, vec![col("id"), Expression]);
+        let s = ok(
+            SqlDialect::MsSql,
+            "SELECT * FROM (\nSELECT [Id] FROM dbo.t ORDER BY [Id]\nOFFSET 0 ROWS\n) AS [result]",
+        );
+        assert_eq!(s.items, vec![col("Id")]);
+    }
+
+    #[test]
     fn a_column_qualified_by_another_name_is_not_the_tables() {
         let s = ok(SqlDialect::Postgres, "SELECT x.id, t.id FROM t");
         assert_eq!(s.items, vec![Expression, col("id")]);
@@ -211,7 +256,9 @@ mod tests {
             "SELECT id, count(*) FROM a GROUP BY id",
             "SELECT id FROM a UNION SELECT id FROM b",
             "WITH x AS (SELECT 1) SELECT * FROM x",
-            "SELECT * FROM (SELECT id FROM a) s",
+            "SELECT * FROM (SELECT id FROM a JOIN b ON a.id = b.id) s",
+            "SELECT id FROM (SELECT id FROM a) s",
+            "SELECT * FROM LATERAL (SELECT id FROM a) s",
             "SELECT * FROM generate_series(1, 3)",
             "SELECT 1",
             "SELECT count(*) FROM a",

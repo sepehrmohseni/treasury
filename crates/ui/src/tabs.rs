@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use treasury_core::config::ConnectionId;
 use treasury_core::schema::ObjectNode;
+use treasury_core::scope::Scope;
 use treasury_ipc::{SavedQueryView, TabView, new_tab_title};
 
 /// How long typing pauses before the tab is kept.
@@ -54,6 +55,7 @@ fn add(view: TabView, position: u32) {
             saved_query: view.saved_query,
             position,
             object: None,
+            scope: view.scope,
         });
     });
 }
@@ -172,6 +174,7 @@ fn open_object_now(connection: ConnectionId, node: ObjectNode, page: ObjectPage)
                     saved_query: None,
                     position,
                     object: Some(node),
+                    scope: None,
                 });
             });
             id
@@ -238,22 +241,89 @@ pub fn ensure_tab() {
     }
 }
 
-/// Shows tab `id`, keeping the one it replaces.
+/// Shows tab `id`, keeping the one it replaces. A tab of another connection makes that
+/// connection the active one, and opens it when it is not open.
 pub fn show(id: String) {
     let state = ui();
     let Some(t) = tab(&id) else {
         return;
     };
-    if let Some(old) = state
-        .current_tab
-        .with_untracked(|m| m.get(&t.connection).cloned())
-        .filter(|old| *old != id)
-    {
+    if let Some(old) = state.current().filter(|old| *old != id) {
         keep(&old);
     }
     state.current_tab.update(|m| {
-        m.insert(t.connection, id);
+        m.insert(t.connection.clone(), id);
     });
+    if state.active.get_untracked().as_ref() != Some(&t.connection) {
+        crate::sidebar::open(t.connection);
+    }
+}
+
+/// Moves SQL tab `id` to `connection`, with its text: the toolbar's connection picker. Its
+/// results, read on the other connection, are closed, and it starts in the new connection's
+/// own database.
+pub fn move_to(id: &str, connection: ConnectionId) {
+    let state = ui();
+    let Some(t) = tab(id).filter(|t| t.object.is_none() && t.connection != connection) else {
+        return;
+    };
+    let old = t.connection.clone();
+    crate::editor::stop_script(id);
+    if let Some(out) = state.outputs.with_untracked(|m| m.get(id).copied()) {
+        crate::editor::close_all(out);
+    }
+    // "Query 2" taken on the other connection becomes the next free number there.
+    let title = state.tabs.with_untracked(|all| {
+        let taken = all
+            .iter()
+            .any(|x| x.connection == connection && x.title == t.title);
+        (taken && t.saved_query.is_none()).then(|| {
+            new_tab_title(
+                all.iter()
+                    .filter(|x| x.connection == connection)
+                    .map(|x| x.title.as_str()),
+            )
+        })
+    });
+    state.tabs.update(|all| {
+        if let Some(t) = all.iter_mut().find(|t| t.id == id) {
+            t.connection = connection.clone();
+            t.scope = None;
+            if let Some(title) = title {
+                t.title = title;
+            }
+        }
+    });
+    // The old connection shows another of its tabs, if it has one.
+    let other = state.tabs.with_untracked(|all| {
+        all.iter()
+            .find(|t| t.connection == old)
+            .map(|t| t.id.clone())
+    });
+    state.current_tab.update(|m| {
+        match other {
+            Some(o) => m.insert(old, o),
+            None => m.remove(&old),
+        };
+        m.insert(connection.clone(), id.to_owned());
+    });
+    keep(id);
+    crate::sidebar::open(connection);
+}
+
+/// The database and schema tab `id` works in; `None` for its connection's own.
+pub fn scope_of(id: &str) -> Option<Scope> {
+    tab(id).and_then(|t| t.scope)
+}
+
+/// Makes tab `id` work in `scope` and keeps it.
+pub fn set_scope(id: &str, scope: Option<Scope>) {
+    ui().tabs.update(|t| {
+        if let Some(t) = t.iter_mut().find(|t| t.id == id) {
+            t.scope = scope;
+        }
+    });
+    keep(id);
 }
 
 /// Records new text for tab `id`, kept once typing pauses.
@@ -301,6 +371,7 @@ pub fn keep(id: &str) {
             .with_untracked(|m| m.get(id).copied())
             .unwrap_or(0),
         saved_query: t.saved_query,
+        scope: t.scope,
     };
     leptos::task::spawn_local(async move {
         let args = serde_json::json!({ "tab": view, "position": t.position });
@@ -344,8 +415,29 @@ pub fn request_close(id: String) {
     }
 }
 
+/// Closes every tab of `connection`, once it is deleted.
+pub fn close_all_of(connection: &ConnectionId) {
+    let ids: Vec<String> = ui().tabs.with_untracked(|all| {
+        all.iter()
+            .filter(|t| &t.connection == connection)
+            .map(|t| t.id.clone())
+            .collect()
+    });
+    // Nothing else is shown in their place: the connection is going, and showing a tab of
+    // another one would open that connection.
+    for id in ids {
+        close_tab(id, false);
+    }
+}
+
 /// Closes tab `id` and shows its neighbour.
 pub fn close(id: String) {
+    close_tab(id, true);
+}
+
+/// Closes tab `id`; when it was the last tab of its connection on screen, `follow` shows the
+/// strip's neighbour.
+fn close_tab(id: String, follow: bool) {
     let state = ui();
     let Some(t) = tab(&id) else {
         return;
@@ -362,6 +454,15 @@ pub fn close(id: String) {
         .get(at + 1)
         .or_else(|| at.checked_sub(1).and_then(|i| siblings.get(i)))
         .cloned();
+    // The last tab of its connection: the strip's neighbour, on another connection, is shown.
+    let shown = state.current().as_ref() == Some(&id);
+    let last = next.is_none();
+    let neighbour = state.tabs.with_untracked(|all| {
+        let at = all.iter().position(|x| x.id == id)?;
+        all.get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|i| all.get(i)))
+            .map(|x| x.id.clone())
+    });
     state.tabs.update(|all| all.retain(|x| x.id != id));
     crate::editor::stop_script(&id);
     if let Some(out) = state.outputs.try_update(|m| m.remove(&id)).flatten() {
@@ -395,6 +496,13 @@ pub fn close(id: String) {
     state.pages.update(|m| {
         m.remove(&id);
     });
+    if follow
+        && shown
+        && last
+        && let Some(n) = neighbour
+    {
+        show(n);
+    }
     if object {
         crate::objects::forget(&id);
         return;

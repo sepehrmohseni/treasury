@@ -10,6 +10,7 @@ mod docker {
     use testcontainers::core::{IntoContainerPort, WaitFor};
     use testcontainers::runners::AsyncRunner;
     use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+    use treasury_core::analyze::Sort;
     use treasury_core::config::{ConnectionConfig, Endpoint, Engine, TlsMode};
     use treasury_core::driver::{ConnectContext, Driver, SecretSource, Session};
     use treasury_core::edit::{Changeset, RowChange, TableRef};
@@ -17,6 +18,7 @@ mod docker {
     use treasury_core::health::{MetricSet, MetricStatus};
     use treasury_core::plan::ExplainMode;
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
+    use treasury_core::scope::Scope;
     use treasury_core::value::{Blob, Date, Json, Time, Timestamp, TimestampTz, Value};
     use treasury_core::{ErrorKind, Result};
     use treasury_driver_mysql::MySqlDriver;
@@ -352,6 +354,87 @@ mod docker {
         plans_are_trees(s.as_ref()).await;
         a_finished_statement_leaves_no_timer(s.as_ref()).await;
         metrics_load(&my, s.as_ref()).await;
+        the_session_moves_between_databases(s.as_ref()).await;
+        results_filter_and_sort_on_the_server(s.as_ref()).await;
+    }
+
+    fn by(column: &str, descending: bool) -> Sort {
+        Sort {
+            column: column.into(),
+            descending,
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<Vec<Value>> {
+        list.iter()
+            .map(|n| vec![Value::Text((*n).into())])
+            .collect()
+    }
+
+    async fn results_filter_and_sort_on_the_server(s: &dyn Session) {
+        run(
+            s,
+            "CREATE TABLE refine_t (id INT PRIMARY KEY, name VARCHAR(20))",
+        )
+        .await
+        .unwrap();
+        run(
+            s,
+            "INSERT INTO refine_t VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+        )
+        .await
+        .unwrap();
+        let a = s.analyzer();
+        let q = a
+            .refine("SELECT name, id FROM refine_t", "id > 1", &[by("id", true)])
+            .unwrap();
+        let rows = run(s, &q).await.unwrap();
+        let got: Vec<&Value> = rows.iter().map(|r| &r[0]).collect();
+        assert_eq!(
+            got,
+            [&Value::Text("c".into()), &Value::Text("b".into())],
+            "{q}"
+        );
+        assert!(a.edit_source(&q).is_ok());
+        // A query's own LIMIT still picks the rows; the order is laid over them.
+        let q = a
+            .refine(
+                "SELECT name FROM refine_t ORDER BY id LIMIT 2;",
+                "",
+                &[by("name", true)],
+            )
+            .unwrap();
+        assert_eq!(run(s, &q).await.unwrap(), names(&["b", "a"]), "{q}");
+        run(s, "DROP TABLE refine_t").await.unwrap();
+    }
+
+    async fn the_session_moves_between_databases(s: &dyn Session) {
+        let support = s.capabilities().scope.unwrap();
+        assert!(support.databases && !support.schemas);
+        run(s, "CREATE DATABASE `scope b`").await.unwrap();
+        run(s, "CREATE TABLE `scope b`.marks (v INT)")
+            .await
+            .unwrap();
+        run(s, "INSERT INTO `scope b`.marks VALUES (7)")
+            .await
+            .unwrap();
+        let sc = s.scoping().unwrap();
+        assert!(sc.databases().await.unwrap().contains(&"scope b".into()));
+        assert_eq!(sc.current().await.unwrap(), Scope::database("treasury"));
+        sc.enter(&Scope::database("scope b")).await.unwrap();
+        assert_eq!(sc.current().await.unwrap(), Scope::database("scope b"));
+        assert_eq!(
+            run(s, "SELECT v FROM marks").await.unwrap(),
+            vec![vec![Value::I64(7)]]
+        );
+        sc.enter(&Scope::default()).await.unwrap();
+        assert_eq!(sc.current().await.unwrap(), Scope::database("scope b"));
+        sc.enter(&Scope::database("treasury")).await.unwrap();
+        assert_eq!(
+            run(s, "SELECT COUNT(*) FROM types").await.unwrap(),
+            vec![vec![Value::I64(1)]]
+        );
+        run(s, "DROP DATABASE `scope b`").await.unwrap();
     }
 
     async fn statements_run_one_at_a_time(s: &dyn Session) {

@@ -13,6 +13,7 @@ mod docker {
     use testcontainers::core::{IntoContainerPort, WaitFor};
     use testcontainers::runners::AsyncRunner;
     use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+    use treasury_core::analyze::Sort;
     use treasury_core::config::{ConnectionConfig, Endpoint, Engine, TlsMode};
     use treasury_core::driver::{ConnectContext, Driver, SecretSource, Session};
     use treasury_core::edit::{Changeset, RowChange, TableRef};
@@ -20,6 +21,7 @@ mod docker {
     use treasury_core::health::{MetricSet, MetricStatus};
     use treasury_core::plan::ExplainMode;
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
+    use treasury_core::scope::Scope;
     use treasury_core::value::{Blob, Date, Time, Timestamp, TimestampTz, Value};
     use treasury_core::{ErrorKind, Result};
     use treasury_driver_mssql::MsSqlDriver;
@@ -427,6 +429,91 @@ mod docker {
                 grant: "VIEW SERVER STATE".into()
             }
         );
+        the_session_moves_between_databases(s.as_ref()).await;
+        results_filter_and_sort_on_the_server(s.as_ref()).await;
+    }
+
+    fn by(column: &str, descending: bool) -> Sort {
+        Sort {
+            column: column.into(),
+            descending,
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<Vec<Value>> {
+        list.iter()
+            .map(|n| vec![Value::Text((*n).into())])
+            .collect()
+    }
+
+    async fn results_filter_and_sort_on_the_server(s: &dyn Session) {
+        run(
+            s,
+            "CREATE TABLE refine_t (id int PRIMARY KEY, name nvarchar(20))",
+        )
+        .await
+        .unwrap();
+        run(
+            s,
+            "INSERT INTO refine_t VALUES (1, N'a'), (2, N'b'), (3, N'c')",
+        )
+        .await
+        .unwrap();
+        let a = s.analyzer();
+        // A derived table keeps its ORDER BY in T-SQL only with TOP or OFFSET.
+        let q = a
+            .refine(
+                "SELECT name FROM refine_t ORDER BY id",
+                "name <> N'a'",
+                &[by("name", true)],
+            )
+            .unwrap();
+        assert_eq!(run(s, &q).await.unwrap(), names(&["c", "b"]), "{q}");
+        assert!(a.edit_source(&q).is_ok());
+        let q = a
+            .refine(
+                "SELECT TOP 2 name FROM refine_t ORDER BY id",
+                "",
+                &[by("name", true)],
+            )
+            .unwrap();
+        assert_eq!(run(s, &q).await.unwrap(), names(&["b", "a"]), "{q}");
+        run(s, "DROP TABLE refine_t").await.unwrap();
+    }
+
+    async fn the_session_moves_between_databases(s: &dyn Session) {
+        let support = s.capabilities().scope.unwrap();
+        assert!(support.databases && !support.schemas);
+        run(s, "CREATE DATABASE [scope ]]b]").await.unwrap();
+        run(s, "CREATE TABLE [scope ]]b].dbo.marks (v int)")
+            .await
+            .unwrap();
+        run(s, "INSERT INTO [scope ]]b].dbo.marks VALUES (7)")
+            .await
+            .unwrap();
+        let sc = s.scoping().unwrap();
+        assert!(sc.databases().await.unwrap().contains(&"scope ]b".into()));
+        assert_eq!(sc.current().await.unwrap(), Scope::database("treasury"));
+        sc.enter(&Scope::database("scope ]b")).await.unwrap();
+        assert_eq!(sc.current().await.unwrap(), Scope::database("scope ]b"));
+        // A plain statement and one with parameters both run in the database entered.
+        assert_eq!(
+            run(s, "SELECT v FROM marks").await.unwrap(),
+            vec![vec![Value::I64(7)]]
+        );
+        let mut req = ExecRequest::new("SELECT v FROM marks WHERE v = @P1");
+        req.params = vec![Param {
+            name: None,
+            value: Value::I64(7),
+        }];
+        let (rows, _) = run_req(s, req).await.unwrap();
+        assert_eq!(rows, vec![vec![Value::I64(7)]]);
+        sc.enter(&Scope::database("treasury")).await.unwrap();
+        assert_eq!(
+            run(s, "SELECT COUNT(*) FROM types").await.unwrap(),
+            vec![vec![Value::I64(1)]]
+        );
+        run(s, "DROP DATABASE [scope ]]b]").await.unwrap();
     }
 
     async fn ddl_round_trips(s: &dyn Session) {

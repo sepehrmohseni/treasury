@@ -20,6 +20,7 @@ use treasury_core::driver::{
     Health, Introspect, QueryLanguage, ReadOnlyEnforcement, ServerInfo, Session, SqlDialect,
 };
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream, Notice, NoticeLevel};
+use treasury_core::scope::{Scope, ScopeSupport, Scoping};
 use treasury_core::{Error, ErrorKind, Result};
 use treasury_sql::SqlAnalyzer;
 
@@ -460,6 +461,10 @@ impl Session for MySqlSession {
             transactions: true,
             read_only: ReadOnlyEnforcement::Server,
             multiple_results: true,
+            scope: Some(ScopeSupport {
+                databases: true,
+                schemas: false,
+            }),
         }
     }
 
@@ -550,6 +555,39 @@ impl Session for MySqlSession {
 
     fn edit(&self) -> Option<&dyn Edit> {
         Some(self)
+    }
+
+    fn scoping(&self) -> Option<&dyn Scoping> {
+        Some(self)
+    }
+}
+
+/// MySQL calls its databases schemas; there is one level to choose.
+#[async_trait]
+impl Scoping for MySqlSession {
+    async fn databases(&self) -> Result<Vec<String>> {
+        let rows = self.meta_text("SHOW DATABASES").await?;
+        Ok(rows.iter().filter_map(|r| cell(r, 0)).collect())
+    }
+
+    async fn schemas(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    async fn current(&self) -> Result<Scope> {
+        let rows = self.meta_text("SELECT DATABASE()").await?;
+        Ok(Scope {
+            database: rows.first().and_then(|r| cell(r, 0)),
+            schema: None,
+        })
+    }
+
+    async fn enter(&self, scope: &Scope) -> Result<()> {
+        if let Some(db) = &scope.database {
+            self.meta_text(&format!("USE `{}`", db.replace('`', "``")))
+                .await?;
+        }
+        Ok(())
     }
 }
 

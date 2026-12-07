@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use treasury_core::analyze::{CountPlan, Destructive, LimitPlan, StatementClass};
+use treasury_core::analyze::{CountPlan, Destructive, LimitPlan, Sort, StatementClass};
 use treasury_core::cache::PageStore;
 use treasury_core::config::{ConnectionConfig, ConnectionId, Engine, Environment};
 use treasury_core::cursor::{Execution, ExecutionOptions, ExecutionStatus, Window};
@@ -26,6 +26,7 @@ use treasury_core::guard::{
 };
 use treasury_core::health::{Metric, MetricSet};
 use treasury_core::plan::{ExplainMode, Plan};
+use treasury_core::scope::Scope;
 use treasury_core::value::Value;
 use treasury_core::{Error, ErrorKind, Result};
 use treasury_store::{HistoryEntry, RunStatus, Store};
@@ -54,6 +55,12 @@ pub struct Live {
     /// Its tables, views and collections, once read; cleared when a statement changes the
     /// schema.
     catalog: tokio::sync::Mutex<Option<Arc<treasury_ipc::CatalogView>>>,
+    /// Where the connection opens: the database and schema of a tab that chose none.
+    pub default_scope: Option<Scope>,
+    /// Where the user's session is, as far as Treasury knows ([`scope`]).
+    session_scope: tokio::sync::Mutex<Option<Scope>>,
+    /// Where the second session is.
+    meta_scope: tokio::sync::Mutex<Option<Scope>>,
     _tunnel: Option<Tunnel>,
 }
 
@@ -96,6 +103,8 @@ pub use treasury_ipc::Prepared;
 struct Ticket {
     connection: ConnectionId,
     statement: String,
+    /// The database and schema it was reviewed and counted in.
+    scope: Option<Scope>,
     count: Option<u64>,
     name_required: bool,
     /// The user said yes to a statement that throws data away ([`Runtime::acknowledge`]).
@@ -111,6 +120,8 @@ pub struct Running {
     pub execution: Arc<Execution>,
     /// The text sent to the server (with the row limit, when one was added).
     pub text: String,
+    /// The database and schema its tab chose; edits of its rows are made there.
+    pub scope: Option<Scope>,
     started: Instant,
     /// The history entry written when the statement started, until it is completed.
     history: Mutex<Option<i64>>,
@@ -279,15 +290,27 @@ impl Runtime {
         let session = self.open_session(&driver, config, via, read_only).await?;
         let meta = self.open_session(&driver, config, via, true).await?;
         let info = session.server_info().await?;
-        let live = Arc::new(Live {
+        let default_scope = match session.scoping() {
+            Some(s) => Some(s.current().await?),
+            None => None,
+        };
+        let mut live = Live {
             config: config.clone(),
             session,
             meta,
             info,
             unlocked_until: Mutex::new(None),
             catalog: tokio::sync::Mutex::new(None),
+            default_scope,
+            session_scope: tokio::sync::Mutex::new(None),
+            meta_scope: tokio::sync::Mutex::new(None),
             _tunnel: tunnel,
-        });
+        };
+        // Both sessions open where the connection's settings put them.
+        let initial = live.initial();
+        live.session_scope = tokio::sync::Mutex::new(initial.clone());
+        live.meta_scope = tokio::sync::Mutex::new(initial);
+        let live = Arc::new(live);
         if let Some(old) = self
             .live
             .lock()
@@ -351,12 +374,13 @@ impl Runtime {
         Ok(())
     }
 
-    async fn count(&self, live: &Live, query: &str) -> Result<u64> {
+    async fn count(&self, live: &Live, query: &str, scope: Option<&Scope>) -> Result<u64> {
         use futures::StreamExt;
         let exec = live
             .meta
             .execute()
             .ok_or_else(|| Error::unsupported("This connection cannot run statements."))?;
+        let _there = live.enter(scope::Side::Meta, scope).await?;
         let mut stream = exec
             .execute(ExecRequest::new(query).with_timeout(Duration::from_secs(30)))
             .await?;
@@ -376,8 +400,14 @@ impl Runtime {
     }
 
     /// Reviews one statement with the guardrails and does the work they require before it may
-    /// run: counting the rows an UPDATE or DELETE changes.
-    pub async fn prepare(&self, id: &ConnectionId, statement: &str) -> Result<Prepared> {
+    /// run: counting the rows an UPDATE or DELETE changes, in `scope`, the database and schema
+    /// of the tab (the connection's own when `None`).
+    pub async fn prepare(
+        &self,
+        id: &ConnectionId,
+        statement: &str,
+        scope: Option<&Scope>,
+    ) -> Result<Prepared> {
         let live = self.live(id).await?;
         self.relock_if_expired(&live).await?;
         let policy = live.policy();
@@ -395,6 +425,10 @@ impl Runtime {
             count: None,
             name_required: None,
             confirm: None,
+            enters: match &one.statement.flags.scope {
+                Some(treasury_core::scope::ScopeChange::To(to)) => Some(to.clone()),
+                _ => None,
+            },
         };
         match &one.decision {
             Decision::Allow => {}
@@ -403,7 +437,7 @@ impl Runtime {
                 for step in steps {
                     match step {
                         Confirmation::CountRows { query } => {
-                            let n = self.count(&live, query).await?;
+                            let n = self.count(&live, query, scope).await?;
                             prepared.count = Some(n);
                             if let Some(Confirmation::TypeName { reason }) =
                                 guard::after_count(&policy, n)
@@ -429,6 +463,7 @@ impl Runtime {
                 Ticket {
                     connection: id.clone(),
                     statement: statement.to_owned(),
+                    scope: scope.cloned(),
                     count: prepared.count,
                     name_required: prepared.name_required.is_some(),
                     acknowledged: false,
@@ -462,6 +497,7 @@ impl Runtime {
         &self,
         id: &ConnectionId,
         statement: &str,
+        scope: Option<&Scope>,
         token: u64,
         typed_name: Option<&str>,
         limit: bool,
@@ -476,6 +512,7 @@ impl Runtime {
             .ok_or_else(|| guard_error("Review the statement again before running it."))?;
         if ticket.connection != *id
             || ticket.statement != statement
+            || ticket.scope.as_ref() != scope
             || ticket.at.elapsed() > PREPARED_FOR
         {
             return Err(guard_error(
@@ -525,6 +562,14 @@ impl Runtime {
             .session
             .execute()
             .ok_or_else(|| Error::unsupported("This connection cannot run statements."))?;
+        let flags = &one.statement.flags;
+        // Transaction control runs where the session is: a ROLLBACK must get through even when
+        // a failed transaction refuses everything else, moving the session included.
+        let mut there = if flags.transaction.is_some() {
+            live.session_scope.lock().await
+        } else {
+            live.enter(scope::Side::Session, scope).await?
+        };
         let history = self.start_history(&live.config, statement);
         let began = Instant::now();
         let started = match exec.execute(ExecRequest::new(text.clone())).await {
@@ -533,6 +578,12 @@ impl Runtime {
             }
             Err(e) => Err(e),
         };
+        if started.is_ok() {
+            scope::after(&live, &mut there, flags);
+        } else {
+            *there = None;
+        }
+        drop(there);
         let (stream, store) = match started {
             Ok(ok) => ok,
             Err(e) => {
@@ -572,6 +623,7 @@ impl Runtime {
                     connection: id.clone(),
                     execution,
                     text,
+                    scope: scope.cloned(),
                     started: began,
                     history: Mutex::new(history),
                     cancelled: AtomicBool::new(false),
@@ -724,12 +776,35 @@ impl Runtime {
         let _ = self.store.finish_history(id, took, rows, outcome);
     }
 
+    /// `statement`, a query that reads, narrowed on the server to the rows of its result that
+    /// match `filter`, in `order`, in the language of connection `id`. What comes back is a
+    /// statement like any other: it is reviewed and run as one.
+    pub async fn refine(
+        &self,
+        id: &ConnectionId,
+        statement: &str,
+        filter: &str,
+        order: &[Sort],
+    ) -> Result<String> {
+        let live = self.live(id).await?;
+        live.session
+            .analyzer()
+            .refine(statement, filter, order)
+            .map_err(|e| Error::new(ErrorKind::Syntax, e))
+    }
+
     /// The plan of `statement` on connection `id`. It is read on the connection's second
     /// session, which is read-only, so a plan never waits behind a result being read and a
     /// measured plan can never write. `analyze` runs the statement to measure it, so it is
     /// honoured only for a statement the guardrails read as a read; anything else gets the
     /// estimate, and the plan says which it is.
-    pub async fn explain(&self, id: &ConnectionId, statement: &str, analyze: bool) -> Result<Plan> {
+    pub async fn explain(
+        &self,
+        id: &ConnectionId,
+        statement: &str,
+        scope: Option<&Scope>,
+        analyze: bool,
+    ) -> Result<Plan> {
         let live = self.live(id).await?;
         let explain = live.meta.explain().ok_or_else(|| {
             Error::unsupported(format!(
@@ -748,6 +823,7 @@ impl Runtime {
         } else {
             ExplainMode::Estimate
         };
+        let _there = live.enter(scope::Side::Meta, scope).await?;
         explain
             .explain(
                 statement,
@@ -794,7 +870,7 @@ impl Runtime {
         dest: &std::path::Path,
         format: &treasury_export::Format,
     ) -> Result<treasury_export::Report> {
-        let prepared = self.prepare(id, statement).await?;
+        let prepared = self.prepare(id, statement, None).await?;
         if let Some(why) = prepared.refused {
             return Err(guard_error(why));
         }
@@ -808,7 +884,9 @@ impl Runtime {
                  and export its result instead.",
             ));
         }
-        let rid = self.run(id, statement, prepared.token, None, false).await?;
+        let rid = self
+            .run(id, statement, None, prepared.token, None, false)
+            .await?;
         let exported = match self.execution(rid) {
             Ok(execution) => {
                 treasury_export::export_execution(&execution, 0, dest, format, &|_| {}).await
@@ -837,6 +915,7 @@ mod catalog;
 mod chart;
 mod copy;
 mod edit;
+mod scope;
 mod stats;
 
 #[cfg(test)]

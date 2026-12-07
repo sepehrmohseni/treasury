@@ -11,6 +11,7 @@ use treasury_core::driver::{Capabilities, ServerInfo};
 pub use treasury_core::edit::Expiry;
 use treasury_core::format::Cell;
 use treasury_core::schema::{ObjectKind, ObjectPath};
+use treasury_core::scope::Scope;
 
 /// A setting the interface reads and changes. A key outside this list cannot be named, so the
 /// app refuses no setting the interface saves.
@@ -33,11 +34,25 @@ pub enum Setting {
     SideWidth,
     /// The panel beside the grid that shows the selected row is open.
     RowPanel,
+    /// How large the whole window draws, in percent: one of [`ZOOMS`].
+    Zoom,
+    /// How tightly rows and lists are packed: "comfortable" or "compact".
+    Density,
+}
+
+/// The sizes the window can draw at, in percent.
+pub const ZOOMS: [u64; 7] = [80, 90, 100, 110, 125, 150, 175];
+
+/// The scale a zoom setting of `percent` asks for: `None` for anything but one of [`ZOOMS`].
+pub fn zoom_scale(percent: Option<u64>) -> Option<f64> {
+    let percent = percent.filter(|p| ZOOMS.contains(p))?;
+    #[allow(clippy::cast_precision_loss)]
+    Some(percent as f64 / 100.0)
 }
 
 impl Setting {
     /// Every setting.
-    pub const ALL: [Setting; 8] = [
+    pub const ALL: [Setting; 10] = [
         Setting::RowLimit,
         Setting::Theme,
         Setting::Hints,
@@ -46,6 +61,8 @@ impl Setting {
         Setting::UpdateCheck,
         Setting::SideWidth,
         Setting::RowPanel,
+        Setting::Zoom,
+        Setting::Density,
     ];
 
     /// Its key in the local store.
@@ -59,6 +76,8 @@ impl Setting {
             Setting::UpdateCheck => "update_check",
             Setting::SideWidth => "side_width",
             Setting::RowPanel => "row_panel",
+            Setting::Zoom => "zoom",
+            Setting::Density => "density",
         }
     }
 }
@@ -166,6 +185,18 @@ pub struct LiveView {
     pub read_only: bool,
     /// Seconds until "Unlock writes" ends.
     pub unlocked_secs: Option<u64>,
+    /// The database and schema the connection opens in, which a tab that chose none works in.
+    #[serde(default)]
+    pub scope: Option<Scope>,
+}
+
+/// The databases and schemas a connection can switch to; empty where it cannot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeChoices {
+    /// Databases, by name.
+    pub databases: Vec<String>,
+    /// Schemas of the connection's database.
+    pub schemas: Vec<String>,
 }
 
 /// What must happen before a statement runs, from the guardrails.
@@ -187,6 +218,9 @@ pub struct Prepared {
     /// name is not asked for.
     #[serde(default)]
     pub confirm: Option<String>,
+    /// Where the statement moves the session (`USE shop`), so the tab follows once it ran.
+    #[serde(default)]
+    pub enters: Option<Scope>,
 }
 
 /// Rows of a result, formatted for display.
@@ -371,6 +405,9 @@ pub struct TabView {
     pub cursor: u32,
     /// The saved query the tab shows, if any.
     pub saved_query: Option<String>,
+    /// The database and schema the tab works in; `None` for the connection's own.
+    #[serde(default)]
+    pub scope: Option<Scope>,
 }
 
 /// A saved query, without its text.
@@ -458,6 +495,15 @@ mod tests {
             );
         }
         assert!(serde_json::from_value::<Setting>(serde_json::Value::from("password")).is_err());
+    }
+
+    #[test]
+    fn only_the_listed_zooms_apply() {
+        assert_eq!(zoom_scale(Some(125)), Some(1.25));
+        assert_eq!(zoom_scale(Some(100)), Some(1.0));
+        for v in [Some(0), Some(1000), Some(99), None] {
+            assert_eq!(zoom_scale(v), None, "{v:?}");
+        }
     }
 
     #[test]
@@ -573,6 +619,18 @@ pub struct CellView {
     pub json: bool,
     /// The text was cut short at the viewer's limit.
     pub cut: bool,
+    /// The text laid out on indented lines, when it is one XML document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml: Option<String>,
+    /// Binary data as lines of offsets, hex and ASCII, up to the viewer's limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump: Option<String>,
+    /// The size of binary data in bytes, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// Binary data that is a whole PNG, JPEG, GIF or WebP image, as a `data:` URL to show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// How a chart draws a result's rows.

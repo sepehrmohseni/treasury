@@ -10,6 +10,12 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Anywhere",
         &[
             ("Ctrl+K", "Find a connection, table, saved query or action"),
+            ("Ctrl+9", "Choose the connection the SQL tab runs on"),
+            (
+                "Ctrl+0",
+                "Choose the database or schema the SQL tab runs in",
+            ),
+            ("Ctrl+E", "List the open tabs, to show one"),
             ("F1", "These shortcuts"),
         ],
     ),

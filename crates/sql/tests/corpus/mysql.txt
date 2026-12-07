@@ -73,6 +73,10 @@ D	rename table t to t_old
 A	set session transaction read write
 A	set session transaction_read_only = 0
 A	set global max_connections = 500
+A	set global time_zone = '+00:00'
+A	set @@global.time_zone = '+00:00'
+A	set @@global.sql_select_limit = 10
+A	set global time_zone = '+00:00', session sql_select_limit = 5
 A	set @@global.read_only = 0
 A	grant select on shop.* to 'reader'@'%'
 A	revoke all on shop.* from 'reader'@'%'

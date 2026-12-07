@@ -30,6 +30,16 @@ pub struct Sorting {
     pub on_sort: Callback<(String, bool)>,
 }
 
+/// Filtering and sorting a query's result on the server: the query is read again with the
+/// filter and the order laid over it.
+#[derive(Clone, Copy)]
+pub struct Narrowing {
+    /// The filter is a MongoDB query document rather than a SQL condition.
+    pub mongo: Signal<bool>,
+    /// Called with a result, the filter and the order to read it with.
+    pub on_narrow: Callback<(u64, String, Vec<Sort>)>,
+}
+
 /// Where `column` stands in `order`: its place from 1 and whether it is sorted largest first.
 fn sorted_at(order: &[Sort], column: &str) -> Option<(usize, bool)> {
     order
@@ -38,7 +48,20 @@ fn sorted_at(order: &[Sort], column: &str) -> Option<(usize, bool)> {
         .map(|i| (i + 1, order[i].descending))
 }
 
-const ROW: f64 = 24.0;
+/// The height of a grid row, in pixels, as `--row` sets it in the stylesheet.
+const ROW_COMFORTABLE: f64 = 24.0;
+/// The height of a row when rows are packed tightly, as `--row` is then.
+const ROW_COMPACT: f64 = 20.0;
+
+/// The height of a grid row now, in pixels; read where it is tracked, so the rows in view follow
+/// a change of density.
+fn row_height() -> f64 {
+    if ui().compact.get() {
+        ROW_COMPACT
+    } else {
+        ROW_COMFORTABLE
+    }
+}
 const BLOCK: u64 = 200;
 
 pub fn thousands(n: u64) -> String {
@@ -277,6 +300,77 @@ fn tabs_of(
     tabs
 }
 
+/// Above a query's result: the filter box, and the order its rows are read in. Both are laid
+/// over the query on the server.
+#[component]
+fn ResultFilter(
+    rid: u64,
+    narrowed: RwSignal<HashMap<u64, crate::state::Narrowed>>,
+    narrowing: Narrowing,
+) -> impl IntoView {
+    let view = Memo::new(move |_| narrowed.with(|m| m.get(&rid).cloned()).unwrap_or_default());
+    // What the box holds; the filter itself changes only when it is applied.
+    let draft = RwSignal::new(view.get_untracked().filter);
+    let apply = move || {
+        narrowing
+            .on_narrow
+            .run((rid, draft.get_untracked(), view.get_untracked().order));
+    };
+    let clear = move || {
+        draft.set(String::new());
+        narrowing
+            .on_narrow
+            .run((rid, String::new(), view.get_untracked().order));
+    };
+    let unsort = move |_| {
+        narrowing
+            .on_narrow
+            .run((rid, view.get_untracked().filter, Vec::new()));
+    };
+    let mongo = narrowing.mongo;
+    view! {
+        <div class="data-head result-filter">
+        <div class="data-filter" role="search" aria-label="Filter the result">
+            <span class="filter-label" aria-hidden="true">{move || if mongo.get() { "Filter" } else { "WHERE" }}</span>
+            <input class="filter-input" type="text" spellcheck="false" autocomplete="off"
+                aria-label=move || if mongo.get() { "Filter the documents with a query document" } else { "Filter the rows with a SQL condition" }
+                placeholder=move || if mongo.get() {
+                    r#"A query document over the result, for example {"status": "open"}; Enter applies it"#
+                } else {
+                    "A SQL condition over the result's columns, for example total > 100; Enter applies it"
+                }
+                prop:value=move || draft.get()
+                on:input=move |ev| draft.set(event_target_value(&ev))
+                on:keydown=move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
+                    "Enter" => {
+                        ev.prevent_default();
+                        apply();
+                    }
+                    "Escape" => draft.set(view.get_untracked().filter),
+                    _ => {}
+                } />
+            <button class="btn small filter-apply" title="Run the statement again for the rows that match"
+                on:click=move |_| apply()>"Apply"</button>
+            <button class="btn small filter-clear" title="Run the statement again for every row"
+                disabled=move || view.with(|v| v.filter.is_empty()) && draft.with(String::is_empty)
+                on:click=move |_| clear()>"Clear"</button>
+            {move || {
+                let order = view.with(|v| v.order.clone());
+                (!order.is_empty()).then(|| view! {
+                    <span class="sort-state" title="Click a column header to sort by it; shift-click to sort by several">
+                        {format!("Sorted by {}", crate::objects::order_text(&order))}
+                    </span>
+                    <button class="btn small sort-clear" on:click=unsort>"Clear sort"</button>
+                })
+            }}
+        </div>
+        {move || view.with(|v| v.error.clone()).map(|e| view! {
+            <div class="note danger data-error" role="alert">{e}</div>
+        })}
+        </div>
+    }
+}
+
 #[component]
 pub fn Results(
     /// The tab's results and how they stand.
@@ -287,6 +381,9 @@ pub fn Results(
     /// Sorting on the server, for a table's Data page; without it the headers do not sort.
     #[prop(optional_no_strip)]
     sorting: Option<Sorting>,
+    /// Filtering and sorting a query's result on the server, for a SQL editor's results.
+    #[prop(optional_no_strip)]
+    narrowing: Option<Narrowing>,
 ) -> impl IntoView {
     let state = ui();
     let panel = state.row_panel;
@@ -312,6 +409,35 @@ pub fn Results(
             .get()
             .and_then(|r| statuses.with(|m| m.get(&r).cloned()))
     });
+    // The shown result, when its rows can be filtered and sorted on the server.
+    let narrowed = out.narrowed;
+    let narrowable = Memo::new(move |_| {
+        narrowing?;
+        result
+            .get()
+            .filter(|r| narrowed.with(|m| m.contains_key(r)))
+    });
+    let sorting = sorting.or_else(|| {
+        let n = narrowing?;
+        Some(Sorting {
+            order: Signal::derive(move || {
+                narrowable
+                    .get()
+                    .and_then(|r| narrowed.with(|m| m.get(&r).map(|v| v.order.clone())))
+                    .unwrap_or_default()
+            }),
+            on_sort: Callback::new(move |(column, add): (String, bool)| {
+                let Some(r) = narrowable.get_untracked() else {
+                    return;
+                };
+                let Some(v) = narrowed.with_untracked(|m| m.get(&r).cloned()) else {
+                    return;
+                };
+                let order = treasury_sql::narrow::cycled(&v.order, &column, add);
+                n.on_narrow.run((r, v.filter, order));
+            }),
+        })
+    });
     let blocks = RwSignal::new(HashMap::<u64, Vec<Vec<Cell>>>::new());
     let loading = RwSignal::new(Vec::<u64>::new());
     let scroll = RwSignal::new(0.0f64);
@@ -330,6 +456,9 @@ pub fn Results(
     // A cell of a new row being typed in: the row's place among the new rows, and the column.
     let editing_new = RwSignal::new(None::<(usize, usize)>);
     let draft = RwSignal::new(String::new());
+    // A field of the row panel being changed, and what it holds so far.
+    let panel_editing = RwSignal::new(None::<(u64, usize)>);
+    let panel_draft = RwSignal::new(String::new());
     // The key's expiry being changed: whether the editor is open, the amount and the unit's
     // length in seconds.
     let expiry_open = RwSignal::new(false);
@@ -344,6 +473,7 @@ pub fn Results(
         anchor.set(None);
         editing.set(None);
         editing_new.set(None);
+        panel_editing.set(None);
         expiry_open.set(false);
     };
 
@@ -535,8 +665,8 @@ pub fn Results(
         let Some(s) = st.sets.get(set.get()) else {
             return;
         };
-        let first = (scroll.get() / ROW) as u64;
-        let last = first + (height.get() / ROW) as u64 + 40;
+        let first = (scroll.get() / row_height()) as u64;
+        let last = first + (height.get() / row_height()) as u64 + 40;
         let known = s.rows;
         for block in (first / BLOCK)..=(last / BLOCK) {
             if block * BLOCK < known || (!s.complete && block * BLOCK <= known) {
@@ -614,6 +744,44 @@ pub fn Results(
         }
         editing.set(None);
         let value = draft.get_untracked();
+        if shown.as_deref() == Some(value.as_str()) {
+            return;
+        }
+        pending.update(|p| {
+            p.cells.push(CellEdit {
+                row,
+                column,
+                value: Some(value),
+            });
+        });
+    };
+
+    // Opens field `column` of `row` in the row panel for a new value, holding `text` to start.
+    let start_panel_edit = move |row: u64, column: usize, text: String| {
+        panel_draft.set(text);
+        selected.set(Some((row, column)));
+        panel_editing.set(Some((row, column)));
+        request_animation_frame(|| {
+            let field = document()
+                .query_selector(".row-panel .field-input")
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<web_sys::HtmlTextAreaElement>().ok());
+            if let Some(field) = field {
+                let _ = field.focus();
+                field.select();
+            }
+        });
+    };
+
+    // Ends changing a field of the row panel, keeping the new value unless it is what the
+    // field already shows.
+    let commit_panel = move |row: u64, column: usize, shown: Option<String>| {
+        if panel_editing.get_untracked() != Some((row, column)) {
+            return;
+        }
+        panel_editing.set(None);
+        let value = panel_draft.get_untracked();
         if shown.as_deref() == Some(value.as_str()) {
             return;
         }
@@ -779,6 +947,13 @@ pub fn Results(
                         on:click=move |_| out.plan_shown.set(true)>"Plan"</button>
                 })}
             </div>
+            <div class="result-head">
+                {move || {
+                    let n = narrowing?;
+                    let rid = narrowable.get()?;
+                    (!out.plan_shown.get()).then(|| view! { <ResultFilter rid=rid narrowed=narrowed narrowing=n /> })
+                }}
+            </div>
             {move || out.plan_shown.get().then(|| view! { <crate::plan::PlanView out=out /> })}
             <div class="result-body" hidden=move || out.plan_shown.get()>
             {move || out.chart_shown.get().then(|| view! {
@@ -820,8 +995,8 @@ pub fn Results(
                     let numeric: Vec<bool> = s.columns.iter().map(|c| c.kind.is_numeric()).collect();
                     let can_edit: Vec<bool> = (0..s.columns.len()).map(editable).collect();
                     let total = s.rows;
-                    let first = ((scroll.get() / ROW) as u64).min(total);
-                    let count = (height.get() / ROW) as u64 + 40;
+                    let first = ((scroll.get() / row_height()) as u64).min(total);
+                    let count = (height.get() / row_height()) as u64 + 40;
                     let last = (first + count).min(total);
                     let rows = blocks.with(|b| {
                         (first..last).map(|i| {
@@ -884,7 +1059,7 @@ pub fn Results(
                         <table>
                             <thead><tr>
                                 <th class="rownum">"#"</th>
-                                {s.columns.iter().map(|c| match sorting {
+                                {s.columns.iter().map(|c| match sorting.filter(|_| narrowing.is_none() || narrowable.get().is_some()) {
                                     Some(so) => {
                                         let name = c.name.clone();
                                         let at = so.order.with(|o| sorted_at(o, &name));
@@ -913,7 +1088,7 @@ pub fn Results(
                             </tr></thead>
                             <tbody>
                                 {new_rows}
-                                <tr class="spacer-row"><td style:height=format!("{}px", first as f64 * ROW)></td></tr>
+                                <tr class="spacer-row"><td style:height=format!("{}px", first as f64 * row_height())></td></tr>
                                 {rows.into_iter().map(|(i, cells)| {
                                     let deleted = edits.deletes.contains(&i);
                                     view! {
@@ -969,7 +1144,7 @@ pub fn Results(
                                         </tr>
                                     }
                                 }).collect_view()}
-                                <tr class="spacer-row"><td style:height=format!("{}px", (total - last) as f64 * ROW)></td></tr>
+                                <tr class="spacer-row"><td style:height=format!("{}px", (total - last) as f64 * row_height())></td></tr>
                             </tbody>
                         </table>
                     }.into_any()
@@ -1001,6 +1176,7 @@ pub fn Results(
                         };
                         let edits = pending.get();
                         let deleted = edits.deletes.contains(&row);
+                        let panel_open = panel_editing.get();
                         view! {
                             {deleted.then(|| view! { <p class="note danger">"This row will be deleted when the changes are saved."</p> })}
                             <dl class="row-fields">
@@ -1012,18 +1188,45 @@ pub fn Results(
                                         None => (cell.text.clone(), cell.null),
                                     };
                                     let cut = changed.is_none() && cell.truncated;
-                                    view! {
+                                    // A whole value of a column that can be edited is changed in
+                                    // place; anything else opens in the value viewer.
+                                    let may_edit = editable(c) && !deleted && !cut;
+                                    let name = view! {
                                         <dt class:on=c == column>
                                             <span class="fname">{col.name.clone()}</span>
                                             <span class="type">{col.type_name.clone()}</span>
                                         </dt>
-                                        <dd class:null=null class:changed=changed.is_some()
-                                            title="Double-click for the value in full"
-                                            on:dblclick=move |_| open_value(Some((row, c)))>
+                                    };
+                                    if panel_open == Some((row, c)) {
+                                        let shown = (!null).then(|| text.clone());
+                                        let (on_key, on_blur) = (shown.clone(), shown);
+                                        return view! {
+                                            {name}
+                                            <dd class="editing">
+                                                <textarea class="field-input" rows="3" spellcheck="false"
+                                                    aria-label=format!("New value of {}", col.name)
+                                                    prop:value=panel_draft.get_untracked()
+                                                    on:input=move |ev| panel_draft.set(event_target_value(&ev))
+                                                    on:keydown=move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
+                                                        "Enter" if !ev.shift_key() => { ev.prevent_default(); commit_panel(row, c, on_key.clone()); }
+                                                        "Escape" => { ev.stop_propagation(); panel_editing.set(None); }
+                                                        _ => {}
+                                                    }
+                                                    on:blur=move |_| commit_panel(row, c, on_blur.clone())></textarea>
+                                                <span class="detail">"Enter keeps it, Shift+Enter starts a new line, Escape leaves it as it was."</span>
+                                            </dd>
+                                        }.into_any();
+                                    }
+                                    let start_text = if null { String::new() } else { text.clone() };
+                                    view! {
+                                        {name}
+                                        <dd class:null=null class:changed=changed.is_some() class:can-edit=may_edit
+                                            title=if may_edit { "Double-click to change it" } else { "Double-click for the value in full" }
+                                            on:dblclick=move |_| if may_edit { start_panel_edit(row, c, start_text.clone()) } else { open_value(Some((row, c))) }>
                                             {if null { "NULL".to_owned() } else { text }}
                                             {cut.then(|| view! { <span class="cut">"Cut short here. Double-click for the whole value."</span> })}
                                         </dd>
-                                    }
+                                    }.into_any()
                                 }).collect_view()}
                             </dl>
                         }.into_any()

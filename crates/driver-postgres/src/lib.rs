@@ -14,6 +14,7 @@ mod error;
 mod explain;
 mod health;
 mod introspect;
+mod scope;
 mod session;
 mod text;
 mod tls;

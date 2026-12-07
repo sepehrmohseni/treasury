@@ -22,6 +22,7 @@ use treasury_core::driver::{
 use treasury_core::exec::{
     Column, ExecEvent, ExecRequest, ExecStream, Notice, NoticeLevel, Row, ValueKind,
 };
+use treasury_core::scope::{ScopeSupport, Scoping};
 use treasury_core::{Error, ErrorKind, Result, Value};
 use treasury_sql::SqlAnalyzer;
 
@@ -39,6 +40,8 @@ pub struct PgSession {
     closed: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
     analyzer: SqlAnalyzer,
+    /// The `search_path` the session started with, once read.
+    pub(crate) original_path: tokio::sync::Mutex<Option<String>>,
 }
 
 impl PgSession {
@@ -99,6 +102,7 @@ impl PgSession {
             closed,
             timed_out: Arc::new(AtomicBool::new(false)),
             analyzer: SqlAnalyzer::new(SqlDialect::Postgres),
+            original_path: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -288,6 +292,10 @@ impl Session for PgSession {
             transactions: true,
             read_only: ReadOnlyEnforcement::Server,
             multiple_results: false,
+            scope: Some(ScopeSupport {
+                databases: false,
+                schemas: true,
+            }),
         }
     }
 
@@ -380,6 +388,10 @@ impl Session for PgSession {
     }
 
     fn edit(&self) -> Option<&dyn Edit> {
+        Some(self)
+    }
+
+    fn scoping(&self) -> Option<&dyn Scoping> {
         Some(self)
     }
 }

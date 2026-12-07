@@ -5,18 +5,21 @@ use crate::AppState;
 use secrecy::SecretString;
 use std::path::PathBuf;
 use tauri::State;
+use treasury_core::analyze::Sort;
 use treasury_core::config::{ConnectionConfig, ConnectionId, Engine};
 use treasury_core::cursor::ExecutionStatus;
 use treasury_core::format::{FormatOptions, display};
 use treasury_core::health::{Metric, MetricSet};
 use treasury_core::plan::Plan;
 use treasury_core::schema::{ChildPage, ChildQuery, ObjectDetails, ObjectPath};
-use treasury_core::{Error, Result};
+use treasury_core::scope::Scope;
+use treasury_core::{Error, ErrorKind, Result};
 use treasury_ipc::{
     AppFacts, CatalogView, CellView, ChartData, ChartRequest, ColumnView, ConnectionView,
     CopyFormat, CopyView, EditInfo, ExportFormat, ExportView, HistoryView, ImportItem,
     ImportPreview, Link, LiveView, NAME_LIMIT, Prepared, RowEdits, RunOutcome, SavedQueryView,
-    SecretInput, SelectionStats, Setting, TabView, UpdateView, WindowView, folder_path,
+    ScopeChoices, SecretInput, SelectionStats, Setting, TabView, UpdateView, WindowView,
+    folder_path,
 };
 use treasury_store::{RunStatus, SavedQuery, TabState};
 
@@ -95,6 +98,7 @@ async fn live_view(state: &AppState, id: &ConnectionId) -> Result<LiveView> {
             t.saturating_duration_since(std::time::Instant::now())
                 .as_secs()
         }),
+        scope: live.default_scope.clone(),
     })
 }
 
@@ -182,8 +186,27 @@ pub async fn prepare(
     state: State<'_, AppState>,
     id: ConnectionId,
     statement: String,
+    scope: Option<Scope>,
 ) -> Result<Prepared> {
-    state.runtime.prepare(&id, &statement).await
+    state.runtime.prepare(&id, &statement, scope.as_ref()).await
+}
+
+/// The databases and schemas a connection can switch to, for a tab's picker.
+#[tauri::command]
+pub async fn scopes(state: State<'_, AppState>, id: ConnectionId) -> Result<ScopeChoices> {
+    state.runtime.scopes(&id).await
+}
+
+/// A query that reads, narrowed to the rows of its result that match a filter, in an order.
+#[tauri::command]
+pub async fn refine(
+    state: State<'_, AppState>,
+    id: ConnectionId,
+    statement: String,
+    filter: String,
+    order: Vec<Sort>,
+) -> Result<String> {
+    state.runtime.refine(&id, &statement, &filter, &order).await
 }
 
 /// The plan of `statement`; `analyze` measures it by running it, for reads only.
@@ -192,9 +215,13 @@ pub async fn explain(
     state: State<'_, AppState>,
     id: ConnectionId,
     statement: String,
+    scope: Option<Scope>,
     analyze: bool,
 ) -> Result<Plan> {
-    state.runtime.explain(&id, &statement, analyze).await
+    state
+        .runtime
+        .explain(&id, &statement, scope.as_ref(), analyze)
+        .await
 }
 
 /// Stops a measured plan.
@@ -214,10 +241,12 @@ pub async fn metrics(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     state: State<'_, AppState>,
     id: ConnectionId,
     statement: String,
+    scope: Option<Scope>,
     token: u64,
     typed_name: Option<String>,
     confirmed: Option<bool>,
@@ -229,7 +258,14 @@ pub async fn run(
     }
     state
         .runtime
-        .run(&id, &statement, token, typed_name.as_deref(), limit)
+        .run(
+            &id,
+            &statement,
+            scope.as_ref(),
+            token,
+            typed_name.as_deref(),
+            limit,
+        )
         .await
 }
 
@@ -520,14 +556,33 @@ pub fn setting(state: State<'_, AppState>, key: Setting) -> Result<Option<serde_
 #[tauri::command]
 pub fn set_setting(
     state: State<'_, AppState>,
+    webview: tauri::Webview,
     key: Setting,
     value: serde_json::Value,
 ) -> Result<()> {
+    // The window's size applies at once, and only a listed one is kept.
+    let zoom = match key {
+        Setting::Zoom => Some(treasury_ipc::zoom_scale(value.as_u64()).ok_or_else(|| {
+            Error::new(
+                ErrorKind::Config {
+                    field: Some("zoom".into()),
+                },
+                "That size is not one Treasury offers.",
+            )
+        })?),
+        _ => None,
+    };
     state
         .runtime
         .store()
         .set_setting(key.key(), &value)
-        .map_err(|e| Error::internal(e.to_string()))
+        .map_err(|e| Error::internal(e.to_string()))?;
+    if let Some(scale) = zoom {
+        webview
+            .set_zoom(scale)
+            .map_err(|e| Error::internal(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Opens `link` in the default browser.
@@ -619,6 +674,7 @@ fn save_tab_state(state: &AppState, tab: TabView, position: u32) -> Result<()> {
         text: tab.text,
         cursor: i64::from(tab.cursor),
         saved_query: tab.saved_query,
+        scope: tab.scope,
     })?;
     Ok(())
 }
@@ -641,6 +697,7 @@ pub fn tabs(state: State<'_, AppState>) -> Result<Vec<(TabView, u32)>> {
                 text: t.text,
                 cursor: u32::try_from(t.cursor).unwrap_or(0),
                 saved_query: t.saved_query,
+                scope: t.scope,
             };
             Some((tab, position))
         })
@@ -664,6 +721,7 @@ pub fn open_tab(
         text,
         cursor: 0,
         saved_query,
+        scope: None,
     };
     save_tab_state(&state, tab.clone(), position)?;
     Ok(tab)

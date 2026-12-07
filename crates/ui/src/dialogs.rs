@@ -496,6 +496,7 @@ fn ConnectionForm(initial: ConnectionConfig) -> impl IntoView {
         leptos::task::spawn_local(async move {
             match ipc::call::<_, ()>("delete_connection", &serde_json::json!({ "id": id })).await {
                 Ok(()) => {
+                    crate::tabs::close_all_of(&id);
                     if state.active.get_untracked().as_ref() == Some(&id) {
                         state.active.set(None);
                     }
@@ -858,6 +859,7 @@ fn ConfirmDialog(
     let ready = move || !needs_name || typed.get().trim() == expected.trim();
     let token = prepared.token;
     let class = prepared.class;
+    let enters = prepared.enters.clone();
     let (conn_run, stmt_run) = (connection.clone(), statement.clone());
     // Anything but running the statement stops a script it is part of.
     let (stop_tab, stop_unlock) = (tab.clone(), tab.clone());
@@ -874,6 +876,7 @@ fn ConfirmDialog(
             typed_name: needs_name.then(|| typed.get_untracked()),
             confirmed: needs_yes,
             class,
+            enters: enters.clone(),
         }));
         close();
     };
@@ -1232,6 +1235,19 @@ pub fn apply_theme(theme: &str) {
     }
 }
 
+/// Packs rows and lists tightly for "compact", or comfortably for anything else.
+pub fn apply_density(density: &str) {
+    let compact = density == "compact";
+    if let Some(root) = document().document_element() {
+        let _ = if compact {
+            root.set_attribute("data-density", "compact")
+        } else {
+            root.remove_attribute("data-density")
+        };
+    }
+    ui().compact.set(compact);
+}
+
 /// The row limit a plain SELECT gets unless "Limit" is unticked.
 const DEFAULT_ROW_LIMIT: u64 = 1_000;
 
@@ -1239,6 +1255,12 @@ const DEFAULT_ROW_LIMIT: u64 = 1_000;
 fn SettingsDialog() -> impl IntoView {
     let state = ui();
     let theme = RwSignal::new("system".to_owned());
+    let zoom = RwSignal::new(100u64);
+    let density = RwSignal::new(if state.compact.get_untracked() {
+        "compact".to_owned()
+    } else {
+        "comfortable".to_owned()
+    });
     let row_limit = RwSignal::new(DEFAULT_ROW_LIMIT.to_string());
     let history = RwSignal::new(true);
     let update_check = RwSignal::new(true);
@@ -1270,6 +1292,13 @@ fn SettingsDialog() -> impl IntoView {
             .and_then(|v| v.as_u64())
         {
             row_limit.set(v.to_string());
+        }
+        if let Some(v) = crate::home::setting(treasury_ipc::Setting::Zoom)
+            .await
+            .and_then(|v| v.as_u64())
+            .filter(|v| treasury_ipc::ZOOMS.contains(v))
+        {
+            zoom.set(v);
         }
         if let Some(v) = crate::home::setting(treasury_ipc::Setting::History)
             .await
@@ -1303,6 +1332,17 @@ fn SettingsDialog() -> impl IntoView {
         crate::home::set_setting(
             treasury_ipc::Setting::RowLimit,
             serde_json::Value::from(limit),
+        );
+        // The app applies a new size to the window as it keeps it.
+        crate::home::set_setting(
+            treasury_ipc::Setting::Zoom,
+            serde_json::Value::from(zoom.get_untracked()),
+        );
+        let density = density.get_untracked();
+        apply_density(&density);
+        crate::home::set_setting(
+            treasury_ipc::Setting::Density,
+            serde_json::Value::String(density),
         );
         crate::home::set_setting(
             treasury_ipc::Setting::History,
@@ -1338,6 +1378,28 @@ fn SettingsDialog() -> impl IntoView {
                             {[("system", "Same as the system"), ("light", "Light"), ("dark", "Dark")]
                                 .into_iter()
                                 .map(|(v, l)| view! { <option value=v selected=move || theme.with(|t| t == v)>{l}</option> })
+                                .collect_view()}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="st-zoom">"Size"</label>
+                        <select id="st-zoom" on:change=move |ev| {
+                            if let Ok(v) = event_target_value(&ev).parse::<u64>() {
+                                zoom.set(v);
+                            }
+                        }>
+                            {treasury_ipc::ZOOMS
+                                .into_iter()
+                                .map(|p| view! { <option value=p.to_string() selected=move || zoom.get() == p>{format!("{p}%")}</option> })
+                                .collect_view()}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="st-density">"Rows"</label>
+                        <select id="st-density" on:change=move |ev| density.set(event_target_value(&ev))>
+                            {[("comfortable", "Comfortable"), ("compact", "Compact")]
+                                .into_iter()
+                                .map(|(v, l)| view! { <option value=v selected=move || density.with(|d| d == v)>{l}</option> })
                                 .collect_view()}
                         </select>
                     </div>

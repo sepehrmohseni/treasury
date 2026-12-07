@@ -129,6 +129,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         };
     let key = treasury_store::field_key(secrets.as_ref())?;
     let store = Arc::new(Store::open(&data.join("treasury.db"), Sealer::new(key))?);
+    // The size the window was last set to draw at.
+    if let Some(window) = app.get_webview_window("main")
+        && let Ok(Some(zoom)) =
+            store.setting::<serde_json::Value>(treasury_ipc::Setting::Zoom.key())
+        && let Some(scale) = treasury_ipc::zoom_scale(zoom.as_u64())
+        && let Err(e) = window.set_zoom(scale)
+    {
+        tracing::warn!("could not set the window's size: {e}");
+    }
     let prompt = Arc::new(prompt::GuiPrompt::new(app.handle().clone()));
     let runtime = Runtime::new(
         store,
@@ -170,6 +179,8 @@ fn main() {
             commands::catalog,
             commands::columns,
             commands::prepare,
+            commands::scopes,
+            commands::refine,
             commands::explain,
             commands::cancel_explain,
             commands::metrics,

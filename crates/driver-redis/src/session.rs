@@ -29,6 +29,7 @@ use treasury_core::driver::{
     ReadOnlyEnforcement, ServerInfo, Session,
 };
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream};
+use treasury_core::scope::{ScopeSupport, Scoping};
 use treasury_core::{Error, ErrorKind, Result};
 use treasury_tunnel::TlsBridge;
 
@@ -44,8 +45,12 @@ pub struct RedisSession {
     conn: tokio::sync::Mutex<Conn>,
     /// The server's id for `conn`, for CLIENT UNBLOCK and CLIENT KILL.
     id: Arc<AtomicI64>,
-    /// The database commands run in, unless one SELECTs another.
+    /// The database the connection opens.
     pub(crate) db: i64,
+    /// The database commands run in: the connection's, or the one an editor tab chose. Every
+    /// command on a single server is sent after a SELECT of it in the same pipeline, so commands
+    /// of tabs in different databases can share the connection.
+    pub(crate) selected: Arc<AtomicI64>,
     /// Connections to each database, for the key browser.
     db_conns: tokio::sync::Mutex<HashMap<i64, Conn>>,
     pub(crate) delimiter: String,
@@ -369,6 +374,7 @@ pub(crate) async fn connect(
         conn: tokio::sync::Mutex::new(conn),
         id: Arc::new(AtomicI64::new(id)),
         db,
+        selected: Arc::new(AtomicI64::new(db)),
         db_conns: tokio::sync::Mutex::new(HashMap::new()),
         delimiter: config
             .options
@@ -413,6 +419,12 @@ impl RedisSession {
             .open(self.connect_timeout)
             .await
             .map_err(|e| self.map(&e))
+    }
+
+    /// The database to SELECT before a command on the shared connection; `None` on a cluster,
+    /// which has only database 0.
+    pub(crate) fn selected_db(&self) -> Option<i64> {
+        (!self.cluster()).then(|| self.selected.load(Ordering::SeqCst))
     }
 
     /// The connection commands run on.
@@ -533,11 +545,30 @@ fn bounds(start: i64, stop: i64, len: i64) -> Option<(i64, i64)> {
     (s <= e && len > 0).then_some((s, e))
 }
 
+/// `cmd` on `conn`, after a SELECT of `db` in the same pipeline when there is one.
+pub(crate) async fn in_db<T: redis::FromRedisValue>(
+    conn: &mut Conn,
+    db: Option<i64>,
+    cmd: &redis::Cmd,
+) -> redis::RedisResult<T> {
+    match db {
+        Some(db) => {
+            let mut pipe = redis::pipe();
+            pipe.cmd("SELECT").arg(db).ignore().add_command(cmd.clone());
+            let (reply,): (T,) = conn.pipeline(&pipe).await?;
+            Ok(reply)
+        }
+        None => conn.query(cmd).await,
+    }
+}
+
 /// What running one command needs. Its result stream does the reading: a page is read when
 /// the result asks for more rows, on the reader's own task, so nothing piles up in between and
 /// dropping the stream stops the reading.
 struct Run {
     conn: Conn,
+    /// The database to SELECT before each request; `None` on a cluster.
+    db: Option<i64>,
     /// When the time limit runs out, if there is one.
     deadline: Option<Instant>,
     argv: Vec<String>,
@@ -570,12 +601,14 @@ impl Run {
 
     async fn query<T: redis::FromRedisValue>(&self, cmd: &redis::Cmd) -> Result<T> {
         let mut conn = self.conn.clone();
+        let db = self.db;
+        let work = async move { in_db(&mut conn, db, cmd).await };
         // The time limit holds here too: on a cluster nothing else can stop a command.
         let Some(deadline) = self.deadline else {
-            return conn.query(cmd).await.map_err(|e| self.map(&e));
+            return work.await.map_err(|e| self.map(&e));
         };
         let left = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(left, conn.query(cmd)).await {
+        match tokio::time::timeout(left, work).await {
             Ok(r) => r.map_err(|e| self.map(&e)),
             Err(_) => {
                 self.timed_out.store(true, Ordering::SeqCst);
@@ -811,6 +844,10 @@ impl Session for RedisSession {
             transactions: false,
             read_only: ReadOnlyEnforcement::Client,
             multiple_results: false,
+            scope: (!self.cluster()).then_some(ScopeSupport {
+                databases: true,
+                schemas: false,
+            }),
         }
     }
 
@@ -878,6 +915,10 @@ impl Session for RedisSession {
     fn edit(&self) -> Option<&dyn treasury_core::driver::Edit> {
         Some(self)
     }
+
+    fn scoping(&self) -> Option<&dyn Scoping> {
+        Some(self)
+    }
 }
 
 #[async_trait]
@@ -915,11 +956,27 @@ impl Execute for RedisSession {
         if self.broken.swap(false, Ordering::SeqCst) {
             self.reopen().await?;
         }
+        if name == "select"
+            && !self.cluster()
+            && let [_, db] = argv.as_slice()
+        {
+            // Every command selects the session's database first, so a SELECT typed in the
+            // editor would last one command. The server checks the number; the commands that
+            // follow then go there.
+            let mut conn = self.conn().await;
+            conn.query::<()>(redis::cmd("SELECT").arg(db))
+                .await
+                .map_err(|e| self.map(&e))?;
+            if let Ok(n) = db.parse::<i64>() {
+                self.selected.store(n, Ordering::SeqCst);
+            }
+        }
         self.stopped.store(false, Ordering::SeqCst);
         self.timed_out.store(false, Ordering::SeqCst);
         let done = Arc::new(AtomicBool::new(false));
         let run = Run {
             conn: self.conn().await,
+            db: self.selected_db(),
             deadline: req.timeout.map(|t| Instant::now() + t),
             argv,
             writes,

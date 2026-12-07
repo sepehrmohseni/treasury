@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Schema versions, applied in order; `PRAGMA user_version` records the last one applied.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     // 1: the initial schema.
     "CREATE TABLE connections (
         id TEXT PRIMARY KEY,
@@ -51,6 +51,8 @@ const MIGRATIONS: &[&str] = &[
         metrics BLOB NOT NULL
     );
     CREATE INDEX snapshots_by_connection ON snapshots (connection_id, taken_at);",
+    // 2: the database and schema each tab works in, as JSON.
+    "ALTER TABLE tabs ADD COLUMN scope TEXT",
 ];
 
 /// Opens `path`, creating it readable and writable by the owner only. SQLite gives its WAL and

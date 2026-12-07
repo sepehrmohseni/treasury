@@ -20,6 +20,7 @@ mod docker {
     use treasury_core::health::{MetricSet, MetricStatus};
     use treasury_core::plan::ExplainMode;
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
+    use treasury_core::scope::Scope;
     use treasury_core::value::{Blob, List, ListKind, Timestamp, TimestampTz, Value};
     use treasury_core::{ErrorKind, Result};
     use treasury_driver_mongo::MongoDriver;
@@ -307,9 +308,9 @@ mod docker {
             .unwrap();
         rt.connect(&config).await.unwrap();
         let find = r#"{"find": "items", "filter": {}, "$db": "treasury"}"#;
-        let p = rt.prepare(&config.id, find).await.unwrap();
+        let p = rt.prepare(&config.id, find, None).await.unwrap();
         let rid = rt
-            .run(&config.id, find, p.token, None, false)
+            .run(&config.id, find, None, p.token, None, false)
             .await
             .unwrap();
         rt.finish(rid).await.unwrap();
@@ -513,5 +514,74 @@ mod docker {
                 }),
             "{metrics:?}"
         );
+        commands_go_to_the_database_entered(s.as_ref()).await;
+        results_filter_and_sort_on_the_server(s.as_ref()).await;
+    }
+
+    async fn results_filter_and_sort_on_the_server(s: &dyn Session) {
+        run(s, r#"{"insert": "refine_c", "documents": [{"_id": 1, "n": "a", "k": 1}, {"_id": 2, "n": "b", "k": 2}, {"_id": 3, "n": "c", "k": 2}]}"#)
+            .await
+            .unwrap();
+        let a = s.analyzer();
+        let by = |column: &str, descending| treasury_core::analyze::Sort {
+            column: column.into(),
+            descending,
+        };
+        let q = a
+            .refine(
+                r#"{"find": "refine_c", "filter": {"k": 2}, "projection": {"n": 1}}"#,
+                r#"{"_id": {"$gt": 1}}"#,
+                &[by("n", true)],
+            )
+            .unwrap();
+        let rows = run(s, &q).await.unwrap();
+        let got: Vec<&Value> = rows.iter().map(|r| &r[1]).collect();
+        assert_eq!(
+            got,
+            [&Value::Text("c".into()), &Value::Text("b".into())],
+            "{q}"
+        );
+        assert!(a.edit_source(&q).is_ok());
+        let q = a
+            .refine(
+                r#"{"aggregate": "refine_c", "pipeline": [{"$group": {"_id": "$k", "count": {"$sum": 1}}}], "cursor": {}}"#,
+                r#"{"count": {"$gt": 1}}"#,
+                &[by("_id", false)],
+            )
+            .unwrap();
+        assert_eq!(run(s, &q).await.unwrap().len(), 1, "{q}");
+        run(s, r#"{"drop": "refine_c"}"#).await.unwrap();
+    }
+
+    async fn commands_go_to_the_database_entered(s: &dyn Session) {
+        let support = s.capabilities().scope.unwrap();
+        assert!(support.databases && !support.schemas);
+        let sc = s.scoping().unwrap();
+        assert_eq!(sc.current().await.unwrap(), Scope::database("treasury"));
+        let orders = run(s, r#"{"find": "orders", "filter": {}}"#)
+            .await
+            .unwrap()
+            .len();
+        assert!(orders > 0);
+        sc.enter(&Scope::database("scope_b")).await.unwrap();
+        assert_eq!(sc.current().await.unwrap(), Scope::database("scope_b"));
+        run(
+            s,
+            r#"{"insert": "marks", "documents": [{"_id": 1, "v": 7}]}"#,
+        )
+        .await
+        .unwrap();
+        assert!(sc.databases().await.unwrap().contains(&"scope_b".into()));
+        let find = r#"{"find": "marks", "filter": {}}"#;
+        assert_eq!(run(s, find).await.unwrap().len(), 1);
+        // A command that names its database still goes there.
+        let named = r#"{"find": "orders", "filter": {}, "$db": "treasury"}"#;
+        assert_eq!(run(s, named).await.unwrap().len(), orders);
+        sc.enter(&Scope::database("treasury")).await.unwrap();
+        assert!(run(s, find).await.unwrap().is_empty());
+        sc.enter(&Scope::database("scope_b")).await.unwrap();
+        run(s, r#"{"dropDatabase": 1}"#).await.unwrap();
+        sc.enter(&Scope::database("treasury")).await.unwrap();
+        assert!(!sc.databases().await.unwrap().contains(&"scope_b".into()));
     }
 }

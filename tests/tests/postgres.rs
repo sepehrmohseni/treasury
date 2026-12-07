@@ -10,6 +10,7 @@ mod docker {
     use testcontainers::core::{IntoContainerPort, WaitFor};
     use testcontainers::runners::AsyncRunner;
     use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+    use treasury_core::analyze::Sort;
     use treasury_core::config::{ConnectionConfig, Endpoint, Engine, TlsMode};
     use treasury_core::driver::{ConnectContext, Driver, SecretSource, Session};
     use treasury_core::edit::{Changeset, RowChange, TableRef};
@@ -17,6 +18,7 @@ mod docker {
     use treasury_core::health::{MetricSet, MetricStatus};
     use treasury_core::plan::ExplainMode;
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
+    use treasury_core::scope::Scope;
     use treasury_core::value::{
         Blob, Date, Infinite, Interval, Json, List, ListKind, TemporalKind, Time, TimeTz,
         Timestamp, TimestampTz, Value,
@@ -350,6 +352,100 @@ mod docker {
         plans_are_trees(s.as_ref()).await;
         a_finished_statement_leaves_no_timer(s.as_ref()).await;
         metrics_load(&pg, s.as_ref()).await;
+        the_session_moves_between_schemas(s.as_ref()).await;
+        results_filter_and_sort_on_the_server(s.as_ref()).await;
+    }
+
+    fn by(column: &str, descending: bool) -> Sort {
+        Sort {
+            column: column.into(),
+            descending,
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<Vec<Value>> {
+        list.iter()
+            .map(|n| vec![Value::Text((*n).into())])
+            .collect()
+    }
+
+    async fn results_filter_and_sort_on_the_server(s: &dyn Session) {
+        run(
+            s,
+            "CREATE TABLE refine_t (id int PRIMARY KEY, \"Name\" text)",
+        )
+        .await
+        .unwrap();
+        run(
+            s,
+            "INSERT INTO refine_t VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+        )
+        .await
+        .unwrap();
+        let a = s.analyzer();
+        let q = a
+            .refine(
+                "SELECT \"Name\", id FROM refine_t -- every row",
+                "id > 1",
+                &[by("id", true)],
+            )
+            .unwrap();
+        let rows = run(s, &q).await.unwrap();
+        let got: Vec<&Value> = rows.iter().map(|r| &r[0]).collect();
+        assert_eq!(
+            got,
+            [&Value::Text("c".into()), &Value::Text("b".into())],
+            "{q}"
+        );
+        assert!(a.edit_source(&q).is_ok());
+        let q = a
+            .refine(
+                "WITH x AS (SELECT \"Name\" FROM refine_t ORDER BY id LIMIT 2) SELECT * FROM x",
+                "\"Name\" <> 'z'",
+                &[by("Name", true)],
+            )
+            .unwrap();
+        assert_eq!(run(s, &q).await.unwrap(), names(&["b", "a"]), "{q}");
+        run(s, "DROP TABLE refine_t").await.unwrap();
+    }
+
+    async fn the_session_moves_between_schemas(s: &dyn Session) {
+        let support = s.capabilities().scope.unwrap();
+        assert!(!support.databases && support.schemas);
+        run(s, "CREATE SCHEMA \"Scope B\"").await.unwrap();
+        run(s, "CREATE TABLE \"Scope B\".marks (v int)")
+            .await
+            .unwrap();
+        run(s, "INSERT INTO \"Scope B\".marks VALUES (7)")
+            .await
+            .unwrap();
+        let sc = s.scoping().unwrap();
+        assert!(sc.schemas().await.unwrap().contains(&"Scope B".into()));
+        assert_eq!(sc.databases().await.unwrap(), vec!["treasury".to_owned()]);
+        let start = Scope {
+            database: Some("treasury".into()),
+            schema: Some("public".into()),
+        };
+        assert_eq!(sc.current().await.unwrap(), start);
+        sc.enter(&Scope::schema("Scope B")).await.unwrap();
+        assert_eq!(
+            sc.current().await.unwrap().schema.as_deref(),
+            Some("Scope B")
+        );
+        assert_eq!(
+            run(s, "SELECT count(*) FROM marks").await.unwrap(),
+            vec![vec![Value::I64(1)]]
+        );
+        // The rest of the path stays, so the tables of public still resolve.
+        assert_eq!(
+            run(s, "SELECT count(*) FROM types").await.unwrap(),
+            vec![vec![Value::I64(1)]]
+        );
+        let err = sc.enter(&Scope::database("postgres")).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{err}");
+        sc.enter(&start).await.unwrap();
+        assert_eq!(sc.current().await.unwrap(), start);
+        run(s, "DROP SCHEMA \"Scope B\" CASCADE").await.unwrap();
     }
 
     /// Statements with parameters are read in the binary format; they must decode to the same

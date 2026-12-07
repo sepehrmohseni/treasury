@@ -4,12 +4,13 @@
 use crate::dialect::Rules;
 use crate::functions;
 use sqlparser::ast::{
-    AlterTableOperation, CopyTarget, Expr, FunctionArguments, ObjectName, Query, Reset, SetExpr,
-    Statement, TableFactor, TransactionAccessMode, TransactionMode, UtilityOption, Visit, Visitor,
-    visit_expressions, visit_statements,
+    AlterTableOperation, ContextModifier, CopyTarget, Expr, FunctionArguments, ObjectName, Query,
+    Reset, SetExpr, Statement, TableFactor, TransactionAccessMode, TransactionMode, UtilityOption,
+    Visit, Visitor, visit_expressions, visit_statements,
 };
 use std::ops::ControlFlow;
 use treasury_core::analyze::{Destructive, Flags, StatementClass, TxControl};
+use treasury_core::scope::{Scope, ScopeChange};
 
 /// The verdict for one statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,7 @@ impl Verdict {
         f.unfiltered |= o.unfiltered;
         f.executes |= o.executes;
         f.production_forbidden |= o.production_forbidden;
+        f.scope = f.scope.take().or(o.scope);
         self
     }
 }
@@ -190,7 +192,6 @@ pub fn statement(rules: &Rules, st: &Statement) -> Verdict {
         | Statement::ShowTables { .. }
         | Statement::ShowViews { .. }
         | Statement::ShowCollation { .. }
-        | Statement::Use(_)
         | Statement::Fetch { .. }
         | Statement::Close { .. }
         | Statement::Open(_)
@@ -237,21 +238,25 @@ pub fn statement(rules: &Rules, st: &Statement) -> Verdict {
         Statement::Savepoint { .. } | Statement::ReleaseSavepoint { .. } => {
             tx(TxControl::Savepoint)
         }
-        Statement::Set(set) => set_statement(rules, set),
-        Statement::Reset(r) => match &r.reset {
-            Reset::ALL => escape(C::Admin),
-            Reset::SessionAuthorization => Verdict::of(C::Admin),
-            Reset::ConfigurationParameter(name) => {
-                let n = setting_name(name);
-                if READ_ONLY_SETTINGS.contains(&n.as_str()) {
-                    escape(C::Admin)
-                } else if HARMLESS_SETTINGS.contains(&n.as_str()) {
-                    Verdict::of(C::Read)
-                } else {
-                    Verdict::of(C::Admin)
-                }
+        Statement::Use(u) => {
+            let mut v = Verdict::of(C::Read);
+            v.flags.scope = use_scope(u);
+            v
+        }
+        Statement::Set(set) => {
+            let mut v = set_statement(rules, set);
+            v.flags.scope = v.flags.scope.take().or_else(|| set_scope(set));
+            v
+        }
+        Statement::Reset(r) => {
+            let mut v = reset_statement(r);
+            if matches!(&r.reset, Reset::ALL)
+                || matches!(&r.reset, Reset::ConfigurationParameter(n) if SCOPE_SETTINGS.contains(&setting_name(n).as_str()))
+            {
+                v.flags.scope = Some(ScopeChange::Unknown);
             }
-        },
+            v
+        }
         Statement::Truncate(_) => Verdict::destructive(C::Ddl, Destructive::Truncate),
         Statement::Drop { .. }
         | Statement::DropFunction(_)
@@ -266,6 +271,7 @@ pub fn statement(rules: &Rules, st: &Statement) -> Verdict {
         | Statement::DropOperatorFamily(_)
         | Statement::DropOperatorClass(_)
         | Statement::DropTrigger(_) => Verdict::destructive(C::Ddl, Destructive::Drop),
+        // Dropping a column or a partition throws its values away, as DROP does.
         Statement::AlterTable(at)
             if at.operations.iter().any(|op| {
                 matches!(
@@ -387,6 +393,91 @@ fn escape(class: StatementClass) -> Verdict {
     v
 }
 
+fn reset_statement(r: &sqlparser::ast::ResetStatement) -> Verdict {
+    use StatementClass as C;
+    match &r.reset {
+        Reset::ALL => escape(C::Admin),
+        Reset::SessionAuthorization => Verdict::of(C::Admin),
+        Reset::ConfigurationParameter(name) => {
+            let n = setting_name(name);
+            if READ_ONLY_SETTINGS.contains(&n.as_str()) {
+                escape(C::Admin)
+            } else if HARMLESS_SETTINGS.contains(&n.as_str()) {
+                Verdict::of(C::Read)
+            } else {
+                Verdict::of(C::Admin)
+            }
+        }
+    }
+}
+
+/// Settings that decide where unqualified names resolve.
+const SCOPE_SETTINGS: &[&str] = &["search_path", "schema"];
+
+/// The last part of `name`, without quotes.
+fn last_ident(name: &ObjectName) -> Option<String> {
+    name.0
+        .last()
+        .and_then(|p| p.as_ident())
+        .map(|i| i.value.clone())
+}
+
+/// Where `USE ...` moves the session.
+fn use_scope(u: &sqlparser::ast::Use) -> Option<ScopeChange> {
+    use sqlparser::ast::Use as U;
+    let to = |name: &ObjectName, f: fn(String) -> Scope| {
+        Some(last_ident(name).map_or(ScopeChange::Unknown, |n| ScopeChange::To(f(n))))
+    };
+    match u {
+        U::Object(n) | U::Database(n) | U::Catalog(n) => to(n, Scope::database),
+        U::Schema(n) => to(n, Scope::schema),
+        U::Default => Some(ScopeChange::Unknown),
+        U::Warehouse(_) | U::Role(_) | U::SecondaryRoles(_) => None,
+    }
+}
+
+/// Where `SET search_path ...` moves the session: to its first schema when that is a plain
+/// name, somewhere unknown otherwise (`$user`, `DEFAULT`, `SET LOCAL`).
+fn set_scope(set: &sqlparser::ast::Set) -> Option<ScopeChange> {
+    use sqlparser::ast::{Set as S, Value as V};
+    let S::SingleAssignment {
+        scope,
+        variable,
+        values,
+        ..
+    } = set
+    else {
+        return None;
+    };
+    if !SCOPE_SETTINGS.contains(&setting_name(variable).as_str()) {
+        return None;
+    }
+    let local = matches!(scope, Some(ContextModifier::Local));
+    let first = match values.first() {
+        Some(Expr::Identifier(i)) => Some(i.value.clone()),
+        Some(Expr::Value(v)) => match &v.value {
+            V::SingleQuotedString(s) | V::DoubleQuotedString(s) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(match first {
+        Some(name) if !local && !name.starts_with('$') && !name.eq_ignore_ascii_case("default") => {
+            ScopeChange::To(Scope::schema(name))
+        }
+        _ => ScopeChange::Unknown,
+    })
+}
+
+/// Whether a SET changes the server for every session: `SET GLOBAL x`, `SET @@global.x`.
+fn is_global(scope: Option<&ContextModifier>, variable: &ObjectName) -> bool {
+    matches!(scope, Some(ContextModifier::Global))
+        || variable
+            .to_string()
+            .to_ascii_lowercase()
+            .starts_with("@@global.")
+}
+
 fn set_statement(rules: &Rules, set: &sqlparser::ast::Set) -> Verdict {
     use StatementClass as C;
     use sqlparser::ast::Set as S;
@@ -397,9 +488,7 @@ fn set_statement(rules: &Rules, set: &sqlparser::ast::Set) -> Verdict {
             values,
             ..
         } => {
-            let global = scope
-                .as_ref()
-                .is_some_and(|s| s.to_string().eq_ignore_ascii_case("GLOBAL"));
+            let global = is_global(scope.as_ref(), variable);
             vec![(setting_name(variable), values.first(), global)]
         }
         S::ParenthesizedAssignments { variables, values } => variables
@@ -410,10 +499,7 @@ fn set_statement(rules: &Rules, set: &sqlparser::ast::Set) -> Verdict {
         S::MultipleAssignments { assignments } => assignments
             .iter()
             .map(|a| {
-                let global = a
-                    .scope
-                    .as_ref()
-                    .is_some_and(|s| s.to_string().eq_ignore_ascii_case("GLOBAL"));
+                let global = is_global(a.scope.as_ref(), &a.name);
                 (setting_name(&a.name), Some(&a.value), global)
             })
             .collect(),
@@ -438,21 +524,21 @@ fn set_statement(rules: &Rules, set: &sqlparser::ast::Set) -> Verdict {
     };
     let mut verdict = Verdict::of(C::Read);
     for (name, value, global) in names {
-        let v = if global {
-            Verdict::of(C::Admin)
-        } else if READ_ONLY_SETTINGS.contains(&name.as_str()) {
-            // Setting read-only on is fine; anything else may switch it off.
+        let v = if READ_ONLY_SETTINGS.contains(&name.as_str()) {
+            // Setting read-only on is fine for the session; anything else may switch it off.
             let turns_on = value.is_some_and(|e| {
                 matches!(
                     e.to_string().to_ascii_lowercase().trim_matches('\''),
                     "on" | "true" | "1" | "yes"
                 )
             });
-            if turns_on {
-                Verdict::of(C::Read)
-            } else {
-                escape(C::Admin)
+            match (turns_on, global) {
+                (true, false) => Verdict::of(C::Read),
+                (true, true) => Verdict::of(C::Admin),
+                (false, _) => escape(C::Admin),
             }
+        } else if global {
+            Verdict::of(C::Admin)
         } else if HARMLESS_SETTINGS.contains(&name.as_str()) {
             Verdict::of(C::Read)
         } else if name.is_empty() {

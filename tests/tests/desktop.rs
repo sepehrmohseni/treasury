@@ -128,7 +128,7 @@ mod desktop {
         s.click_css(".dialog button[type=submit]");
 
         // Connected: the toolbar names it and the server answers.
-        s.wait_text(".toolbar .title", "smoke", 30);
+        s.wait_text(".toolbar .conn-picker", "smoke", 30);
         s.wait_text(".statusbar", "PostgreSQL", 60);
 
         run(&s, "CREATE TABLE smoke (id int PRIMARY KEY, name text)");
@@ -331,6 +331,21 @@ mod desktop {
         let row = s.wait_text(&shown(".row-panel"), "deux", 10);
         assert!(row.contains("Row 2") && row.contains("name"), "{row}");
         shot("8c-table-filter");
+        // A field of the row panel changes in place, like a cell of the grid, and the change
+        // waits with the others to be saved or discarded.
+        s.double_click(&s.wait_item(&shown(".row-panel .row-fields dd.can-edit"), "deux", 10));
+        let field = s.wait(&shown(".row-panel .field-input"), 10);
+        s.script_on(
+            &field,
+            "arguments[0].value = 'two'; \
+             arguments[0].dispatchEvent(new Event('input', { bubbles: true }))",
+        );
+        s.keys(&field, &key::ENTER.to_string());
+        s.wait_text(&shown(".result-foot .pending"), "1 change", 10);
+        s.wait_text(&cell(2, 2), "two", 10);
+        s.wait_text(&shown(".row-panel .row-fields dd.changed"), "two", 10);
+        s.click(&s.wait_item(&shown(".result-foot .btn"), "Discard", 10));
+        s.wait_text(&cell(2, 2), "deux", 10);
         // A table made in a SQL editor shows in the navigator once it exists.
         s.click(&s.wait_item(".tab-strip .etab-title", "Query 1", 10));
         run(&s, "CREATE TABLE smoke_later (id int)");
@@ -350,8 +365,68 @@ mod desktop {
             "return ![...document.querySelectorAll('.tree .item')].some(e => e.innerText.includes('smoke_later'))",
             30,
         );
+        // Each SQL tab runs in the schema picked in the toolbar, as in the connection's own
+        // until another is picked.
+        run(&s, "CREATE SCHEMA sales");
+        s.wait_text(&shown(".grid .message"), "Done", 30);
+        run(
+            &s,
+            "CREATE TABLE sales.items (id int PRIMARY KEY, name text)",
+        );
+        s.wait_text(&shown(".grid .message"), "Done", 30);
+        run(&s, "INSERT INTO sales.items VALUES (1, 'pen')");
+        s.wait_text(&shown(".grid .message"), "1 row changed", 30);
+        s.wait_text(".toolbar .scope-picker", "public", 30);
+        s.click_css(".toolbar .scope-picker");
+        let sales = s.wait_item(".picker-list li", "sales", 30);
+        shot("11c-schema-picker");
+        s.click(&sales);
+        assert!(s.find(".picker-pop").is_none());
+        s.wait_text(".toolbar .scope-picker", "sales", 10);
+        run(&s, "SELECT name FROM items");
+        s.wait_text(&shown(".grid table"), "pen", 30);
+        // Ctrl+0 opens the list from the keyboard; arrows and Enter pick, Escape closes it.
+        let editor = s.wait(".editor textarea", 10);
+        s.keys(&editor, &format!("{}0{}", key::CONTROL, key::NULL));
+        let filter = s.wait(".picker-filter", 10);
+        s.keys(&filter, "publ");
+        s.wait_text(".picker-list li.on", "public", 30);
+        s.keys(&filter, &key::ESCAPE.to_string());
+        s.wait_script("return !document.querySelector('.picker-pop')", 10);
+        s.wait_text(".toolbar .scope-picker", "sales", 10);
+        // SET search_path typed in the editor moves the picker too.
+        run(&s, "SET search_path TO public");
+        s.wait_text(".toolbar .scope-picker", "public", 30);
         run(&s, "SELECT id, name FROM smoke ORDER BY id");
         s.wait_text(&shown(".result-foot"), "2 rows", 30);
+        // The result of any query filters and sorts on the server: the query is read again
+        // with the condition and the order laid over it, and its text stays as typed.
+        s.click(&s.wait_item(&shown(".grid th .col-sort"), "name", 10));
+        s.wait_text(&shown(".result-filter .sort-state"), "Sorted by name ↑", 30);
+        s.click(&s.wait_item(&shown(".grid th .col-sort"), "name", 10));
+        s.wait_text(&shown(".result-filter .sort-state"), "Sorted by name ↓", 30);
+        s.wait_text(&cell(1, 2), "seven", 30);
+        // Its rows can still be edited.
+        s.wait(&shown(".result-foot .add-row"), 30);
+        let filter = s.wait(&shown(".result-filter .filter-input"), 10);
+        s.keys(&filter, &format!("id > 2{}", key::ENTER));
+        s.wait_text(&shown(".result-foot"), "1 row", 30);
+        shot("11d-result-filter");
+        s.wait_text(".editor pre", "SELECT id, name FROM smoke ORDER BY id", 10);
+        // A condition the server cannot read says so above the rows, which stay as they were.
+        let filter = s.wait(&shown(".result-filter .filter-input"), 10);
+        s.clear(&filter);
+        s.keys(&filter, &format!("no_such_column > 2{}", key::ENTER));
+        s.wait_text(&shown(".result-filter .data-error"), "no_such_column", 30);
+        s.wait_text(&shown(".result-foot"), "1 row", 10);
+        s.click_css(&shown(".result-filter .filter-clear"));
+        s.wait_text(&shown(".result-foot"), "2 rows", 30);
+        s.click_css(&shown(".result-filter .sort-clear"));
+        s.wait_script(
+            "return !document.querySelector('.pane:not([hidden]) .result-filter .sort-state')",
+            30,
+        );
+        s.wait_text(&cell(1, 2), "deux", 30);
         s.click(&s.wait_item(".tab-strip .etab-title", "smoke", 10));
         // Properties again, then back to the SQL editor, which kept its text.
         s.click_css(".object-tabs .props-tab");
@@ -416,7 +491,7 @@ mod desktop {
         // the one shown holds text.
         s.click_css(".side-views .view-history");
         s.wait_text(".list.history", "SELECT 'second tab' AS note", 10);
-        s.keys(&s.wait("#history-search", 10), "insert");
+        s.keys(&s.wait("#history-search", 10), "insert into smoke");
         s.wait_script(
             "const e = [...document.querySelectorAll('.list.history .entry-text')]; \
              return e.length === 1 && e[0].innerText.startsWith('INSERT INTO smoke')",
@@ -457,6 +532,44 @@ mod desktop {
         shot("12-run-all");
         s.click(&s.wait_item(&shown(".result-tabs button"), "2 · 2 rows", 10));
         s.wait_text(&shown(".grid .message"), "2 rows changed", 10);
+
+        // The value viewer lays out XML on indented lines, and shows binary data as a hex dump
+        // and, when it holds one, as the image.
+        // A 32 by 32 PNG of 115 bytes.
+        let png = "89504e470d0a1a0a0000000d4948445200000020000000200802000000fc18eda30000003a4944415478da63d0cff6c78abebc7f8c1591aa9e61\
+                   d482510b868005d4320897fa510b462d180a168c1615a3168c5a305a1f8c5a306a011001006c345e6adfce0ea20000000049454e44ae426082";
+        run(
+            &s,
+            &format!(
+                "SELECT '<order><item>pen</item></order>'::xml AS doc, decode('{png}', 'hex') AS png"
+            ),
+        );
+        s.wait_text(&shown(".grid table"), "<order>", 30);
+        let viewer = |column: usize| {
+            s.click_css(&cell(1, column));
+            s.keys(
+                &s.wait(&shown(".grid"), 10),
+                &format!("{}{}{}", key::SHIFT, key::ENTER, key::NULL),
+            );
+        };
+        viewer(1);
+        s.wait_text(
+            ".dialog.value-viewer .value-text",
+            "<order>\n  <item>pen</item>\n</order>",
+            10,
+        );
+        s.click_css(".dialog.value-viewer footer .btn.primary");
+        s.wait_script("return !document.querySelector('.dialog.value-viewer')", 10);
+        viewer(2);
+        s.wait_text(".dialog.value-viewer .value-text", "|.PNG........IHDR|", 10);
+        s.wait_script(
+            "return document.querySelector('.dialog.value-viewer .value-image:not(.broken)')?.naturalWidth === 32",
+            10,
+        );
+        s.wait_text(".dialog.value-viewer .value-size", "115 bytes", 10);
+        shot("12a-binary-value");
+        s.click_css(".dialog.value-viewer footer .btn.primary");
+        s.wait_script("return !document.querySelector('.dialog.value-viewer')", 10);
 
         // A script stops at the first statement that fails.
         s.clear(&editor);
@@ -625,7 +738,7 @@ mod desktop {
         );
         s.wait_text(".dialog", "Production connections open read-only", 10);
         s.click_css(".dialog button[type=submit]");
-        s.wait_text(".toolbar .title", "smoke-prod", 30);
+        s.wait_text(".toolbar .conn-picker", "smoke-prod", 30);
         s.wait(".toolbar .badge.ro", 30);
         shot("15-production");
         run(&s, "DELETE FROM smoke");
@@ -698,7 +811,7 @@ mod desktop {
         s.click_css(".dialog button[type=submit]");
         s.wait_text(".dialog", "Unknown SSH host", 30);
         s.click_css(".dialog .btn.primary");
-        s.wait_text(".toolbar .title", "via-ssh", 30);
+        s.wait_text(".toolbar .conn-picker", "via-ssh", 30);
         s.wait_text(".statusbar", "PostgreSQL", 60);
         run(&s, "SELECT inet_server_addr() AS server");
         s.wait_text(&shown(".result-foot"), "1 row", 30);
@@ -789,7 +902,7 @@ mod desktop {
         s.click(&name);
         s.keys(&name, "cache");
         s.click_css(".dialog button[type=submit]");
-        s.wait_text(".toolbar .title", "cache", 30);
+        s.wait_text(".toolbar .conn-picker", "cache", 30);
         s.wait_text(".statusbar", "Redis 7.4", 60);
         let editor = s.wait(".editor textarea", 10);
         s.script_on(
@@ -896,7 +1009,34 @@ mod desktop {
         );
 
         s.click(&s.wait_item(".list > .item", "smoke-prod", 10));
-        s.wait_text(".toolbar .title", "smoke-prod", 30);
+        s.wait_text(".toolbar .conn-picker", "smoke-prod", 30);
+        // The connection picker moves a SQL tab, with its text, to another connection; once the
+        // strip holds several connections' tabs, each says whose it is.
+        s.click_css(".tab-strip .etab-new");
+        let editor = s.wait(".editor textarea", 10);
+        s.wait_value(&editor, "", 10);
+        s.keys(&editor, "SELECT 'moved' AS note");
+        s.click_css(".toolbar .conn-picker");
+        let filter = s.wait(".picker-filter", 10);
+        s.keys(&filter, "smo");
+        s.wait_text(".picker-list", "smoke-prod", 10);
+        shot("19c-connection-picker");
+        let only_smoke = "return [...document.querySelectorAll('.picker-list li')]\
+             .find(li => li.querySelector('.label').innerText === 'smoke')";
+        s.wait_script(&format!("{only_smoke} !== undefined"), 10);
+        s.script(&format!(
+            "{only_smoke}.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true }}))"
+        ));
+        s.wait_script(
+            "return document.querySelector('.toolbar .conn-picker .picker-label').innerText === 'smoke'",
+            30,
+        );
+        s.wait_text(".tab-strip .etab.on", "smoke / Query", 10);
+        s.wait_text(".editor pre", "SELECT 'moved'", 10);
+        s.click_css(".toolbar .btn.primary");
+        s.wait_text(&shown(".grid table"), "moved", 30);
+        s.click(&s.wait_item(".tab-strip .etab-title", "smoke-prod / Query 1", 10));
+        s.wait_text(".toolbar .conn-picker", "smoke-prod", 30);
 
         // Tips can be put away; Settings switches the theme and brings the walkthrough back.
         s.click_css(".hint .no-tips");
@@ -912,18 +1052,35 @@ mod desktop {
             "return document.querySelector('.app').style.getPropertyValue('--side') === '360px'",
             10,
         );
+        let wide = s.script("return window.innerWidth").as_f64().unwrap();
         s.click_css(".brand .settings");
         let theme = s.wait("#st-theme", 10);
         // The check for a new version can be turned off, and stays off.
         s.click_css("#st-update");
+        let pick = |css: &str, value: &str| {
+            s.script_on(
+                &s.wait(css, 10),
+                &format!(
+                    "arguments[0].value = '{value}'; \
+                     arguments[0].dispatchEvent(new Event('change', {{ bubbles: true }}))"
+                ),
+            );
+        };
         s.script_on(
             &theme,
             "arguments[0].value = 'dark'; \
              arguments[0].dispatchEvent(new Event('change', { bubbles: true }))",
         );
+        // Compact rows pack the lists and the grid.
+        pick("#st-density", "compact");
         s.click_css(".dialog .btn.primary");
         s.wait_script(
             "return document.documentElement.dataset.theme === 'dark'",
+            10,
+        );
+        s.wait_script(
+            "return document.documentElement.dataset.density === 'compact' \
+             && document.querySelector('.tree .item').getBoundingClientRect().height === 20",
             10,
         );
         // Controls take the theme's colours too, not the system's white.
@@ -933,7 +1090,39 @@ mod desktop {
             10,
         );
         s.wait_text(&shown(".result-tabs"), "2 rows changed", 10);
+        // However many tabs the strip holds, the window never scrolls sideways, and each tab
+        // keeps a readable width and names its connection: the tabs of a deleted one went
+        // with it.
+        s.wait_script(
+            "return document.scrollingElement.scrollLeft === 0 \
+             && document.querySelector('.app').scrollLeft === 0 \
+             && document.querySelector('.sidebar').getBoundingClientRect().left === 0 \
+             && [...document.querySelectorAll('.tab-strip .etab')].every(e => e.querySelector('.etab-conn') \
+                    && e.getBoundingClientRect().width >= 96)",
+            5,
+        );
+        // The strip scrolls instead, with the tab shown in sight.
+        s.wait_script(
+            "const strip = document.querySelector('.tab-scroll').getBoundingClientRect(); \
+             const on = document.querySelector('.tab-strip .etab.on').getBoundingClientRect(); \
+             return on.left >= strip.left && on.right <= strip.right",
+            5,
+        );
         shot("20-dark");
+        // The list beside the strip names every open tab, found by its name or its
+        // connection's.
+        s.click_css(".tab-strip .etab-list");
+        let filter = s.wait(".tab-list .picker-filter", 10);
+        s.keys(&filter, "second");
+        s.wait_text(".tab-list .picker-list", "Second tab", 10);
+        shot("20a-tab-list");
+        s.keys(&filter, &key::ENTER.to_string());
+        s.wait_text(".tab-strip .etab.on", "Second tab", 10);
+        s.click_css(".tab-strip .etab-list");
+        let filter = s.wait(".tab-list .picker-filter", 10);
+        s.keys(&filter, "prod");
+        s.keys(&filter, &key::ENTER.to_string());
+        s.wait_text(".tab-strip .etab.on", "smoke-prod / Query 1", 10);
         s.click_css(".brand .settings");
         s.wait("#st-theme", 10);
         // "Check now" asks again whenever you like, says what it found and offers the update,
@@ -958,9 +1147,23 @@ mod desktop {
         shot("21b-about");
         s.click_css(".dialog.about footer .btn.primary");
         s.wait_script("return !document.querySelector('.dialog.about')", 10);
+        // Size draws the whole window larger. WebDriver's clicks miss on a zoomed page, so
+        // while it is on, the test clicks through scripts.
         s.click_css(".brand .settings");
+        // Settings has read what is stored once the update check, read last, shows as off.
+        s.wait_script(
+            "return document.querySelector('#st-update')?.checked === false",
+            10,
+        );
+        pick("#st-zoom", "125");
+        s.click_css(".dialog .btn.primary");
+        s.wait_script(&format!("return window.innerWidth < {wide} * 0.9"), 10);
+        let press = |css: &str| {
+            s.script_on(&s.wait(css, 10), "arguments[0].click()");
+        };
+        press(".brand .settings");
         s.wait("#st-theme", 10);
-        s.click_css(".dialog .walkthrough");
+        press(".dialog .walkthrough");
         s.wait_text(".tour", "Your first five minutes", 10);
 
         // After a restart: the password came back from the keychain, and the tabs with their
@@ -979,6 +1182,22 @@ mod desktop {
             !s.page_text().contains("kept only until Treasury quits"),
             "the app found no keychain"
         );
+        // The size came back with the window; it is set back to 100% before the test clicks
+        // again.
+        s.wait_script(&format!("return window.innerWidth < {wide} * 0.9"), 10);
+        s.script_on(&s.wait(".brand .settings", 10), "arguments[0].click()");
+        s.wait_script(
+            "return document.querySelector('#st-update')?.checked === false \
+             && document.querySelector('#st-zoom').value === '125'",
+            10,
+        );
+        s.script_on(
+            &s.wait("#st-zoom", 10),
+            "arguments[0].value = '100'; \
+             arguments[0].dispatchEvent(new Event('change', { bubbles: true }))",
+        );
+        s.script_on(&s.wait(".dialog .btn.primary", 10), "arguments[0].click()");
+        s.wait_script(&format!("return window.innerWidth >= {wide}"), 10);
         s.click(&s.wait_item(".list > .item", "smoke", 30));
         s.wait_text(".statusbar", "PostgreSQL", 60);
         let strip = s.wait_text(".tab-strip", "Second tab", 30);
@@ -986,8 +1205,12 @@ mod desktop {
             assert!(strip.contains(title), "{strip}");
         }
         // A table's editor holds no work of its own, so it is not brought back.
-        assert!(!strip.contains("smoke"), "{strip}");
-        s.click(&s.wait_item(".tab-strip .etab-title", "Query 2", 10));
+        assert_eq!(
+            s.script("return document.querySelectorAll('.tab-strip .etab.object').length"),
+            serde_json::json!(0),
+            "{strip}"
+        );
+        s.click(&s.wait_item(".tab-strip .etab-title", "smoke / Query 2", 10));
         s.wait_text(".editor pre", "SELECT 'draft'", 10);
         run(&s, "SELECT count(*) AS n FROM smoke");
         s.wait_text(&shown(".result-foot"), "1 row", 30);
@@ -998,10 +1221,15 @@ mod desktop {
             s.script("return document.querySelector('.app').style.getPropertyValue('--side')"),
             serde_json::json!("360px")
         );
+        s.wait_script(
+            "return document.documentElement.dataset.density === 'compact'",
+            10,
+        );
         s.click_css(".brand .settings");
         s.wait("#st-theme", 10);
         s.wait_script(
-            "return document.querySelector('#st-update').checked === false",
+            "return document.querySelector('#st-update').checked === false \
+             && document.querySelector('#st-zoom').value === '100'",
             10,
         );
         assert!(s.find(".statusbar .update").is_none());

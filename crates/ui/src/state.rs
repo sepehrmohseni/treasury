@@ -6,6 +6,7 @@ use treasury_core::analyze::StatementClass;
 use treasury_core::config::{ConnectionConfig, ConnectionId};
 use treasury_core::exec::ExecutionStatus;
 use treasury_core::schema::{ObjectNode, ObjectPath};
+use treasury_core::scope::Scope;
 use treasury_ipc::{
     AppFacts, CatalogView, ColumnView, ConnectionView, HostKeyQuestion, ImportPreview, LiveView,
     Prepared, RowEdits, SavedQueryView, UpdateView,
@@ -89,6 +90,17 @@ pub enum Dialog {
     },
 }
 
+/// A list opened from the SQL editor's toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picker {
+    /// The connection the tab runs on.
+    Connection,
+    /// The database or schema its statements run in.
+    Scope,
+    /// Every open tab, to show one: the list beside the tab strip (Ctrl+E).
+    Tabs,
+}
+
 /// An editor tab as the strip shows it. Its text is in [`Ui::tab_text`], its result in
 /// [`Ui::outputs`].
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +114,8 @@ pub struct Tab {
     /// The table, view or other object an object editor tab shows; `None` for a SQL editor.
     /// Object editors hold no work of their own, so the app does not keep them.
     pub object: Option<ObjectNode>,
+    /// The database and schema its statements run in; `None` for the connection's own.
+    pub scope: Option<Scope>,
 }
 
 /// What an object editor shows: its properties, one section at a time, or its rows.
@@ -147,6 +161,24 @@ pub struct Output {
     pub plan_shown: RwSignal<bool>,
     /// The results show a chart in place of the grid.
     pub chart_shown: RwSignal<bool>,
+    /// The results whose rows can be filtered and sorted on the server, and how they are.
+    pub narrowed: RwSignal<HashMap<u64, Narrowed>>,
+    /// A filter or order asked for a result, until the statement it became starts.
+    pub proposed: RwSignal<HashMap<u64, Narrowed>>,
+}
+
+/// How a query's result is narrowed on the server: the query, and the filter and order laid
+/// over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Narrowed {
+    /// The query as it was first run.
+    pub base: String,
+    /// A SQL condition, or a MongoDB query document; empty for every row.
+    pub filter: String,
+    /// The columns the rows are sorted by.
+    pub order: Vec<treasury_core::analyze::Sort>,
+    /// Why the last filter or order could not be used.
+    pub error: Option<String>,
 }
 
 impl Output {
@@ -159,6 +191,8 @@ impl Output {
             plan: RwSignal::new(None),
             plan_shown: RwSignal::new(false),
             chart_shown: RwSignal::new(false),
+            narrowed: RwSignal::new(HashMap::new()),
+            proposed: RwSignal::new(HashMap::new()),
         }
     }
 
@@ -263,8 +297,12 @@ pub struct Ui {
     pub pages: RwSignal<HashMap<String, ObjectPage>>,
     /// The sidebar's width in pixels.
     pub side_width: RwSignal<u32>,
+    /// The toolbar list open now.
+    pub picker: RwSignal<Option<Picker>>,
     /// The panel beside the grid that shows the selected row is open.
     pub row_panel: RwSignal<bool>,
+    /// Rows and lists are packed tightly.
+    pub compact: RwSignal<bool>,
 }
 
 /// A statement the user confirmed in the guardrail dialog.
@@ -279,6 +317,8 @@ pub struct Approved {
     pub confirmed: bool,
     /// What the statement is, as the guardrails read it.
     pub class: StatementClass,
+    /// Where the statement moves the session, which the tab follows once it ran.
+    pub enters: Option<Scope>,
 }
 
 impl Ui {
@@ -320,7 +360,9 @@ impl Ui {
             nav_filter: RwSignal::new(String::new()),
             pages: RwSignal::new(HashMap::new()),
             side_width: RwSignal::new(DEFAULT_SIDE_WIDTH),
+            picker: RwSignal::new(None),
             row_panel: RwSignal::new(false),
+            compact: RwSignal::new(false),
         }
     }
 

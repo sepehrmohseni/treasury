@@ -14,6 +14,10 @@ use treasury_ipc::{CellView, CopyFormat, CopyView};
 pub const COPY_LIMIT: u64 = 10_000;
 /// The most characters the value viewer shows of one value.
 pub const VIEW_CHARS: usize = 4_000_000;
+/// The most bytes of binary data the value viewer dumps as hex.
+pub const DUMP_BYTES: usize = 64 * 1024;
+/// The largest image the value viewer shows.
+pub const IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 impl Runtime {
     /// Row `row`, column `column` of result set `set`, in full up to [`VIEW_CHARS`].
@@ -38,11 +42,29 @@ impl Runtime {
                 max_bytes: VIEW_CHARS / 2,
             },
         );
+        let xml = match value {
+            Value::Text(t) if !cell.truncated => treasury_core::inspect::indent_xml(t),
+            _ => None,
+        };
+        let (dump, bytes, image) = match value {
+            Value::Bytes(b) => (
+                Some(treasury_core::inspect::hex_dump(&b.bytes, DUMP_BYTES)),
+                b.total_len.or_else(|| u64::try_from(b.bytes.len()).ok()),
+                treasury_core::inspect::image_type(&b.bytes)
+                    .filter(|_| b.complete && b.bytes.len() <= IMAGE_BYTES)
+                    .map(|mime| treasury_core::inspect::data_url(mime, &b.bytes)),
+            ),
+            _ => (None, None, None),
+        };
         Ok(CellView {
             json: matches!(value, Value::Json(_) | Value::Document(_)),
             text: cell.text,
             null: cell.null,
             cut: cell.truncated,
+            xml,
+            dump,
+            bytes,
+            image,
         })
     }
 

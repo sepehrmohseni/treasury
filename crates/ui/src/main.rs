@@ -18,6 +18,7 @@ mod navigator;
 mod objects;
 mod overview;
 mod palette;
+mod pickers;
 mod plan;
 mod shortcuts;
 mod sidebar;

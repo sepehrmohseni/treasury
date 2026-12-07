@@ -19,6 +19,7 @@ use treasury_core::driver::{
     Health, Introspect, QueryLanguage, ReadOnlyEnforcement, ServerInfo, Session, SqlDialect,
 };
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream};
+use treasury_core::scope::{ScopeSupport, Scoping};
 use treasury_core::{Error, Result, Value};
 use treasury_sql::SqlAnalyzer;
 
@@ -160,7 +161,7 @@ impl MsSqlSession {
         error::map(e, &self.host, self.port, sql)
     }
 
-    fn lost(&self) -> Error {
+    pub(crate) fn lost(&self) -> Error {
         Error::network(
             &self.host,
             self.port,
@@ -391,6 +392,10 @@ impl Session for MsSqlSession {
             transactions: true,
             read_only: ReadOnlyEnforcement::Client,
             multiple_results: true,
+            scope: Some(ScopeSupport {
+                databases: true,
+                schemas: false,
+            }),
         }
     }
 
@@ -471,6 +476,10 @@ impl Session for MsSqlSession {
     }
 
     fn edit(&self) -> Option<&dyn Edit> {
+        Some(self)
+    }
+
+    fn scoping(&self) -> Option<&dyn Scoping> {
         Some(self)
     }
 }

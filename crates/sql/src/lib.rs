@@ -23,7 +23,7 @@ use dialect::{Rules, parser_dialect, rules};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Token;
 use treasury_core::analyze::{
-    Analyzer, Classified, CountPlan, Destructive, EditSource, LimitPlan, Placeholder,
+    Analyzer, Classified, CountPlan, Destructive, EditSource, LimitPlan, Placeholder, Sort,
     StatementClass,
 };
 use treasury_core::driver::SqlDialect;
@@ -197,6 +197,10 @@ impl Analyzer for SqlAnalyzer {
         edit::source(&self.rules, statement)
     }
 
+    fn refine(&self, statement: &str, filter: &str, order: &[Sort]) -> Result<String, String> {
+        narrow::refine(self.rules.dialect, statement, filter, order)
+    }
+
     fn placeholders(&self, statement: &str) -> Vec<Placeholder> {
         let Some(toks) = tokens::tokenize(&self.rules, statement) else {
             return Vec::new();
@@ -235,6 +239,7 @@ impl Analyzer for SqlAnalyzer {
 mod tests {
     use super::*;
     use StatementClass as C;
+    use treasury_core::scope::{Scope, ScopeChange};
 
     fn classes(d: SqlDialect, s: &str) -> Vec<C> {
         SqlAnalyzer::new(d)
@@ -276,6 +281,62 @@ mod tests {
         assert_eq!(kind("alter table t rename to u"), Some(Destructive::Alter));
         assert_eq!(kind("create table t (a int)"), None);
         assert_eq!(kind("delete from t"), None);
+    }
+
+    #[test]
+    fn statements_that_move_the_session_say_where() {
+        let scope = |d: SqlDialect, s: &str| SqlAnalyzer::new(d).classify(s)[0].flags.scope.clone();
+        let to_db = |n: &str| Some(ScopeChange::To(Scope::database(n)));
+        let to_schema = |n: &str| Some(ScopeChange::To(Scope::schema(n)));
+        assert_eq!(scope(SqlDialect::MySql, "USE shop"), to_db("shop"));
+        assert_eq!(scope(SqlDialect::MySql, "use `Shop 2`"), to_db("Shop 2"));
+        assert_eq!(scope(SqlDialect::MsSql, "USE [sales]"), to_db("sales"));
+        assert_eq!(
+            scope(SqlDialect::Postgres, "SET search_path TO sales, public"),
+            to_schema("sales")
+        );
+        assert_eq!(
+            scope(SqlDialect::Postgres, "set search_path = 'Sales'"),
+            to_schema("Sales")
+        );
+        for unknown in [
+            "SET search_path TO \"$user\", public",
+            "SET search_path TO DEFAULT",
+            "SET LOCAL search_path TO sales",
+            "RESET search_path",
+            "RESET ALL",
+        ] {
+            assert_eq!(
+                scope(SqlDialect::Postgres, unknown),
+                Some(ScopeChange::Unknown),
+                "{unknown}"
+            );
+        }
+        assert_eq!(scope(SqlDialect::Postgres, "SET timezone TO 'UTC'"), None);
+        assert_eq!(scope(SqlDialect::MySql, "SELECT 1"), None);
+        // Moving is reading: it changes no data.
+        let use_class = SqlAnalyzer::new(SqlDialect::MySql).classify("USE shop")[0].class;
+        assert_eq!(use_class, StatementClass::Read);
+    }
+
+    #[test]
+    fn server_wide_settings_are_admin() {
+        let a = SqlAnalyzer::new(SqlDialect::MySql);
+        for s in [
+            "set global time_zone = '+00:00'",
+            "set @@global.sql_select_limit = 10",
+            "SET GLOBAL read_only = ON",
+        ] {
+            assert_eq!(a.classify(s)[0].class, C::Admin, "{s}");
+        }
+        for s in [
+            "set @@global.read_only = 0",
+            "set global super_read_only = off",
+        ] {
+            assert!(a.classify(s)[0].flags.read_only_escape, "{s}");
+        }
+        assert_eq!(a.classify("set time_zone = '+00:00'")[0].class, C::Read);
+        assert_eq!(a.classify("set session read_only = on")[0].class, C::Read);
     }
 
     #[test]

@@ -19,6 +19,7 @@ use treasury_core::driver::{
     Health, Introspect, QueryLanguage, ReadOnlyEnforcement, ServerInfo, Session,
 };
 use treasury_core::exec::{ExecEvent, ExecRequest, ExecStream};
+use treasury_core::scope::{ScopeSupport, Scoping};
 use treasury_core::{Error, ErrorKind, Result};
 use treasury_tunnel::TlsBridge;
 
@@ -28,8 +29,11 @@ const CURSOR_COMMANDS: &[&str] = &["find", "aggregate", "listCollections", "list
 /// An open MongoDB session.
 pub struct MongoSession {
     pub(crate) client: mongodb::Client,
-    /// The database commands run against unless they name another with `"$db"`.
+    /// The database the connection opens.
     pub(crate) database: String,
+    /// The database commands run against unless they name another with `"$db"`: the
+    /// connection's, or the one an editor tab chose.
+    pub(crate) default_db: std::sync::Mutex<String>,
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) metadata_timeout: Duration,
@@ -216,6 +220,7 @@ pub(crate) async fn connect(
     Ok(MongoSession {
         client,
         database: config.database.clone().unwrap_or_else(|| "test".into()),
+        default_db: std::sync::Mutex::new(config.database.clone().unwrap_or_else(|| "test".into())),
         host,
         port,
         metadata_timeout: ctx.metadata_timeout,
@@ -485,6 +490,10 @@ impl Session for MongoSession {
             transactions: false,
             read_only: ReadOnlyEnforcement::Client,
             multiple_results: false,
+            scope: Some(ScopeSupport {
+                databases: true,
+                schemas: false,
+            }),
         }
     }
 
@@ -578,6 +587,10 @@ impl Session for MongoSession {
     fn edit(&self) -> Option<&dyn Edit> {
         Some(self)
     }
+
+    fn scoping(&self) -> Option<&dyn Scoping> {
+        Some(self)
+    }
 }
 
 /// The command in `text`, the database it runs against, and whether it answers with a cursor.
@@ -604,7 +617,7 @@ pub(crate) fn parse_command(text: &str, default_db: &str) -> Result<(String, Doc
 impl Execute for MongoSession {
     async fn execute(&self, req: ExecRequest) -> Result<ExecStream> {
         self.alive()?;
-        let (db, mut command) = parse_command(&req.text, &self.database)?;
+        let (db, mut command) = parse_command(&req.text, &self.default_db())?;
         let name = command.keys().next().cloned().unwrap_or_default();
         let cursor = CURSOR_COMMANDS.contains(&name.as_str());
         let batch = usize::try_from(req.fetch_rows.max(1)).unwrap_or(500);

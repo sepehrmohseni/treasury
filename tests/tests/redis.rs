@@ -14,6 +14,7 @@ mod docker {
     use treasury_core::driver::{ConnectContext, Driver, SecretSource, Session};
     use treasury_core::exec::{ExecEvent, ExecRequest};
     use treasury_core::schema::{ChildQuery, ObjectKind, ObjectPath};
+    use treasury_core::scope::Scope;
     use treasury_core::value::{Blob, Value};
     use treasury_core::{ErrorKind, Result};
     use treasury_driver_redis::RedisDriver;
@@ -321,6 +322,8 @@ mod docker {
             run(s.as_ref(), "GET user:2").await.unwrap(),
             [[Value::Text("v-user:2".into())]]
         );
+        // A cluster has only database 0: there is nothing to pick.
+        assert!(s.capabilities().scope.is_none());
         let tree = s.introspect().unwrap();
         let q = ChildQuery {
             filter: None,
@@ -397,8 +400,8 @@ mod docker {
             let rt = &rt;
             let id = config.id.clone();
             async move {
-                let p = rt.prepare(&id, stmt).await.unwrap();
-                let rid = rt.run(&id, stmt, p.token, None, false).await.unwrap();
+                let p = rt.prepare(&id, stmt, None).await.unwrap();
+                let rid = rt.run(&id, stmt, None, p.token, None, false).await.unwrap();
                 rt.finish(rid).await.unwrap();
                 rid
             }
@@ -631,5 +634,32 @@ mod docker {
         let three = root.nodes.iter().find(|n| n.name == "db3").unwrap();
         let keys = tree.children(&three.path, &q).await.unwrap();
         assert_eq!(keys.nodes[0].name, "in:");
+        commands_go_to_the_database_entered(session.as_ref()).await;
+    }
+
+    async fn commands_go_to_the_database_entered(s: &dyn Session) {
+        let support = s.capabilities().scope.unwrap();
+        assert!(support.databases && !support.schemas);
+        let sc = s.scoping().unwrap();
+        // The SELECT typed above still holds.
+        assert_eq!(sc.current().await.unwrap(), Scope::database("3"));
+        assert_eq!(
+            run(s, "GET in:three").await.unwrap(),
+            [[Value::Text("x".into())]]
+        );
+        assert!(sc.databases().await.unwrap().contains(&"15".into()));
+        sc.enter(&Scope::database("2")).await.unwrap();
+        run(s, "SET scoped two").await.unwrap();
+        assert_eq!(
+            run(s, "GET scoped").await.unwrap(),
+            [[Value::Text("two".into())]]
+        );
+        sc.enter(&Scope::database("0")).await.unwrap();
+        assert_eq!(run(s, "GET scoped").await.unwrap(), [[Value::Null]]);
+        let err = sc.enter(&Scope::database("shop")).await.unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::Config { .. }), "{err}");
+        // A SELECT the server refuses leaves the session where it was.
+        assert!(run(s, "SELECT 99").await.is_err());
+        assert_eq!(sc.current().await.unwrap(), Scope::database("0"));
     }
 }

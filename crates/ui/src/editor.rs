@@ -7,15 +7,17 @@ use crate::complete;
 use crate::grid::Results;
 use crate::home::set_setting;
 use crate::ipc;
-use crate::state::{Approved, Dialog, ui};
+use crate::state::{Approved, Dialog, Narrowed, ui};
 use crate::tabs;
 use crate::textedit;
 use leptos::prelude::*;
+use std::collections::HashMap;
 use treasury_core::analyze::{Analyzer, StatementClass};
 use treasury_core::config::{ConnectionConfig, ConnectionId, Engine, Environment};
 use treasury_core::driver::SqlDialect;
 use treasury_core::exec::ExecutionStatus;
 use treasury_core::schema::{ObjectKind, ObjectNode};
+use treasury_core::scope::Scope;
 use treasury_ipc::{LiveView, Prepared};
 use treasury_sql::highlight::{SpanKind, highlight};
 use treasury_sql::narrow::Sort;
@@ -358,10 +360,11 @@ pub enum Slot {
 /// dialog. `step` is its place in a script.
 fn begin(tab: String, statement: String, limit: bool, slot: Slot, step: Option<(usize, usize)>) {
     let state = ui();
-    let Some(connection) = state
-        .tabs
-        .with_untracked(|t| t.iter().find(|t| t.id == tab).map(|t| t.connection.clone()))
-    else {
+    let Some((connection, scope)) = state.tabs.with_untracked(|t| {
+        t.iter()
+            .find(|t| t.id == tab)
+            .map(|t| (t.connection.clone(), t.scope.clone()))
+    }) else {
         return;
     };
     if statement.is_empty() {
@@ -370,11 +373,14 @@ fn begin(tab: String, statement: String, limit: bool, slot: Slot, step: Option<(
     leptos::task::spawn_local(async move {
         let prepared = ipc::call::<_, Prepared>(
             "prepare",
-            &serde_json::json!({ "id": connection, "statement": statement }),
+            &serde_json::json!({ "id": connection, "statement": statement, "scope": scope }),
         )
         .await;
         match prepared {
-            Err(e) => failed(&tab, Some(e.to_string())),
+            Err(e) if !narrowing_failed(&tab, slot, &e.to_string()) => {
+                failed(&tab, Some(e.to_string()));
+            }
+            Err(_) => {}
             Ok(p)
                 if p.refused.is_none()
                     && p.count.is_none()
@@ -387,6 +393,7 @@ fn begin(tab: String, statement: String, limit: bool, slot: Slot, step: Option<(
                 }
                 run(
                     tab, connection, statement, p.token, None, false, limit, slot, p.class,
+                    p.enters,
                 )
                 .await;
             }
@@ -396,6 +403,104 @@ fn begin(tab: String, statement: String, limit: bool, slot: Slot, step: Option<(
                 statement,
                 prepared: p,
                 step,
+            }),
+        }
+    });
+}
+
+/// Whether the rows of `statement`, a read on `connection`, can be filtered and sorted on the
+/// server: a SQL query, or a MongoDB find or aggregate. The app decides what the filter and the
+/// order become; this only says whether to offer them.
+fn narrowable(connection: &ConnectionId, statement: &str) -> bool {
+    let Some(engine) = ui().connections.with_untracked(|l| {
+        l.iter()
+            .find(|c| &c.config.id == connection)
+            .map(|c| c.config.engine)
+    }) else {
+        return false;
+    };
+    match (engine, dialect_of(engine)) {
+        (Engine::MongoDb, _) => {
+            let after_brace = statement
+                .trim_start()
+                .strip_prefix('{')
+                .map(str::trim_start);
+            after_brace.is_some_and(|t| t.starts_with("\"find\"") || t.starts_with("\"aggregate\""))
+        }
+        (_, Some(d)) => treasury_sql::narrow::refine(d, statement, "", &[]).is_ok(),
+        (_, None) => false,
+    }
+}
+
+/// Whether `error`, which stopped the statement meant for `slot` of tab `tab` before it started,
+/// came of a filter or an order asked for a result; it is then said above that result, whose
+/// rows stay as they were.
+fn narrowing_failed(tab: &str, slot: Slot, error: &str) -> bool {
+    let Slot::Instead(old) = slot else {
+        return false;
+    };
+    let Some(out) = ui().outputs.with_untracked(|m| m.get(tab).copied()) else {
+        return false;
+    };
+    if out
+        .proposed
+        .try_update(|m| m.remove(&old))
+        .flatten()
+        .is_none()
+    {
+        return false;
+    }
+    out.narrowed.update(|m| {
+        if let Some(n) = m.get_mut(&old) {
+            n.error = Some(error.to_owned());
+        }
+    });
+    true
+}
+
+/// Reads result `rid` of tab `tab` again, narrowed to the rows that match `filter`, in `order`.
+pub fn narrow_result(tab: String, rid: u64, filter: String, order: Vec<Sort>, limit: bool) {
+    let state = ui();
+    let Some(out) = state.outputs.with_untracked(|m| m.get(&tab).copied()) else {
+        return;
+    };
+    let Some(base) = out
+        .narrowed
+        .with_untracked(|m| m.get(&rid).map(|n| n.base.clone()))
+    else {
+        return;
+    };
+    let Some(connection) = state.tab(&tab).map(|t| t.connection) else {
+        return;
+    };
+    leptos::task::spawn_local(async move {
+        let refined = ipc::call::<_, String>(
+            "refine",
+            &serde_json::json!({
+                "id": connection, "statement": base, "filter": filter, "order": order,
+            }),
+        )
+        .await;
+        match refined {
+            Ok(text) => {
+                // The rows shown keep their filter and order until the new statement starts.
+                out.proposed.update(|m| {
+                    m.insert(
+                        rid,
+                        Narrowed {
+                            base,
+                            filter,
+                            order,
+                            error: None,
+                        },
+                    );
+                });
+                begin(tab, text, limit, Slot::Instead(rid), None);
+            }
+            Err(e) => out.narrowed.update(|m| {
+                if let Some(n) = m.get_mut(&rid) {
+                    n.error = Some(e.to_string());
+                }
             }),
         }
     });
@@ -491,13 +596,15 @@ pub fn stop_script(tab: &str) {
 }
 
 /// Closes every result of `out`.
-fn close_all(out: crate::state::Output) {
+pub fn close_all(out: crate::state::Output) {
     let state = ui();
     let old = out.results.get_untracked();
     if old.is_empty() {
         return;
     }
     out.results.set(Vec::new());
+    out.narrowed.set(HashMap::new());
+    out.proposed.set(HashMap::new());
     leptos::task::spawn_local(async move {
         for rid in old {
             let _ = ipc::call::<_, ()>("close_result", &serde_json::json!({ "result": rid })).await;
@@ -521,11 +628,14 @@ pub async fn run(
     limit: bool,
     slot: Slot,
     class: StatementClass,
+    enters: Option<Scope>,
 ) {
     let state = ui();
     let Some(out) = state.outputs.with_untracked(|m| m.get(&tab).copied()) else {
         return;
     };
+    // Where the statement runs: the tab's database and schema, as when it was reviewed.
+    let scope = tabs::scope_of(&tab);
     match slot {
         Slot::Replace => close_all(out),
         Slot::Append => {}
@@ -537,7 +647,7 @@ pub async fn run(
     let reply = ipc::call::<_, u64>(
         "run",
         &serde_json::json!({
-            "id": connection, "statement": statement, "token": token,
+            "id": connection, "statement": statement, "scope": scope, "token": token,
             "typedName": typed_name, "confirmed": confirmed, "limit": limit,
         }),
     )
@@ -545,13 +655,77 @@ pub async fn run(
     let rid = match reply {
         Ok(rid) => rid,
         Err(e) => {
+            // A filter or an order the server refused: the rows are read again as they were,
+            // and the bar above them says why.
+            let proposal = match slot {
+                Slot::Instead(old) => out.proposed.try_update(|m| m.remove(&old)).flatten(),
+                _ => None,
+            };
+            if let (Slot::Instead(old), Some(p)) = (slot, proposal)
+                && p.error.is_none()
+                && let Some(previous) = out.statements.with_untracked(|m| m.get(&old).cloned())
+                && let Some(was) = out.narrowed.with_untracked(|m| m.get(&old).cloned())
+            {
+                out.proposed.update(|m| {
+                    m.insert(
+                        old,
+                        Narrowed {
+                            error: Some(e.to_string()),
+                            ..was
+                        },
+                    );
+                });
+                begin(tab, previous, limit, Slot::Instead(old), None);
+                return;
+            }
             failed(&tab, Some(e.to_string()));
             return;
         }
     };
+    // A query's rows can be filtered and sorted on the server; run again in place, a result
+    // keeps how it was.
+    let carried = match slot {
+        Slot::Instead(old) => {
+            let was = out
+                .narrowed
+                .try_update(|m| m.remove(&old))
+                .flatten()
+                .map(|n| Narrowed { error: None, ..n });
+            out.proposed
+                .try_update(|m| m.remove(&old))
+                .flatten()
+                .or(was)
+        }
+        _ => None,
+    };
+    let narrowed = carried.or_else(|| {
+        (class == StatementClass::Read && narrowable(&connection, &statement)).then(|| Narrowed {
+            base: statement.clone(),
+            ..Narrowed::default()
+        })
+    });
+    if let Some(n) = narrowed {
+        out.narrowed.update(|m| {
+            m.insert(rid, n);
+        });
+    }
     out.statements.update(|m| {
         m.insert(rid, statement);
     });
+    // `USE shop` moved the session: once it ran, the tab works there too.
+    if let Some(to) = enters {
+        let tab = tab.clone();
+        leptos::task::spawn_local(async move {
+            if let Ok(status) =
+                ipc::call::<_, ExecutionStatus>("finish", &serde_json::json!({ "result": rid }))
+                    .await
+                && status.error.is_none()
+            {
+                let now = tabs::scope_of(&tab).unwrap_or_default().overlaid(&to);
+                tabs::set_scope(&tab, Some(now));
+            }
+        });
+    }
     out.results.update(|r| match slot {
         Slot::Instead(old) => match r.iter_mut().find(|x| **x == old) {
             Some(x) => *x = rid,
@@ -853,6 +1027,7 @@ pub fn Workspace() -> impl IntoView {
             typed_name,
             confirmed,
             class,
+            enters,
         }) = state.approved.get()
         {
             state.approved.set(None);
@@ -865,7 +1040,7 @@ pub fn Workspace() -> impl IntoView {
                 None => (limit.get_untracked(), Slot::Replace),
             };
             leptos::task::spawn_local(run(
-                tab, connection, statement, token, typed_name, confirmed, l, slot, class,
+                tab, connection, statement, token, typed_name, confirmed, l, slot, class, enters,
             ));
         }
     });
@@ -1133,7 +1308,8 @@ pub fn Workspace() -> impl IntoView {
         >
             <div>
                 <div class="toolbar">
-                    <span class="title">{move || config().map(|c| c.name).unwrap_or_default()}</span>
+                    <span class="title" hidden=move || !object_mode.get()>{move || config().map(|c| c.name).unwrap_or_default()}</span>
+                    <crate::pickers::Pickers />
                     {move || config().filter(|c| c.environment == Environment::Production).map(|_| view! {
                         <span class="badge" style:color="var(--red)" style:border-color="var(--red)">"Production"</span>
                     })}
@@ -1344,6 +1520,22 @@ pub fn Workspace() -> impl IntoView {
                             }
                         });
                         let filter_tab = id.clone();
+                        // A query's result filters and sorts on the server, around the query.
+                        let narrowing = (!rows).then(|| {
+                            let (tab, mongo_tab) = (id.clone(), id.clone());
+                            crate::grid::Narrowing {
+                                mongo: Signal::derive(move || {
+                                    state.tab(&mongo_tab).is_some_and(|t| {
+                                        state.connections.with(|l| {
+                                            l.iter().any(|c| c.config.id == t.connection && c.config.engine == Engine::MongoDb)
+                                        })
+                                    })
+                                }),
+                                on_narrow: Callback::new(move |(rid, filter, order): (u64, String, Vec<Sort>)| {
+                                    narrow_result(tab.clone(), rid, filter, order, limit.get_untracked());
+                                }),
+                            }
+                        });
                         let rerun = Callback::new(move |rid: u64| {
                             if let Some(statement) = out.statements.with_untracked(|m| m.get(&rid).cloned()) {
                                 begin(id.clone(), statement, limit.get_untracked(), Slot::Instead(rid), None);
@@ -1352,7 +1544,7 @@ pub fn Workspace() -> impl IntoView {
                         view! {
                             <div class="pane" class:with-filter=rows hidden=move || current().as_ref() != Some(&shown)>
                                 {rows.then(|| view! { <crate::objects::DataFilter tab=filter_tab.clone() /> })}
-                                <Results out=out on_saved=rerun sorting=sorting />
+                                <Results out=out on_saved=rerun sorting=sorting narrowing=narrowing />
                             </div>
                         }
                     }
@@ -1425,17 +1617,71 @@ fn ConnectionBanner() -> impl IntoView {
 #[component]
 fn TabStrip() -> impl IntoView {
     let state = ui();
+    // Every connection's tabs, in one strip; each says its connection once there are several.
     let tabs_here = move || {
-        let active = state.active.get();
+        state
+            .tabs
+            .with(|t| t.iter().map(|t| t.id.clone()).collect::<Vec<_>>())
+    };
+    let mixed = Memo::new(move |_| {
         state.tabs.with(|t| {
-            t.iter()
-                .filter(|t| Some(&t.connection) == active.as_ref())
-                .map(|t| t.id.clone())
-                .collect::<Vec<_>>()
+            t.first()
+                .is_some_and(|first| t.iter().any(|x| x.connection != first.connection))
+        })
+    });
+    let connection_of = move |id: &str| {
+        let c = state.tab(id).map(|t| t.connection)?;
+        state.connections.with(|cs| {
+            cs.iter()
+                .find(|x| x.config.id == c)
+                .map(|x| x.config.name.clone())
         })
     };
+    // Tabs keep a readable width and the strip scrolls; the tab shown stays in sight.
+    Effect::new(move |_| {
+        let _ = state.current();
+        let _ = state.tabs.with(Vec::len);
+        request_animation_frame(|| {
+            let Some(tab) = document()
+                .query_selector(".tab-scroll .etab.on")
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let Some(strip) = tab.parent_element() else {
+                return;
+            };
+            let Ok(tab) = tab.dyn_into::<web_sys::HtmlElement>() else {
+                return;
+            };
+            let (left, width) = (tab.offset_left(), tab.offset_width());
+            let (shown, room) = (strip.scroll_left(), strip.client_width());
+            if left < shown {
+                strip.set_scroll_left(left - 8);
+            } else if left + width > shown + room {
+                strip.set_scroll_left(left + width - room);
+            }
+        });
+    });
+    // A mouse wheel scrolls the strip sideways.
+    let wheel = move |ev: web_sys::WheelEvent| {
+        if ev.delta_x() != 0.0 || ev.delta_y() == 0.0 {
+            return;
+        }
+        if let Some(strip) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            && strip.scroll_width() > strip.client_width()
+        {
+            ev.prevent_default();
+            #[allow(clippy::cast_possible_truncation)]
+            strip.set_scroll_left(strip.scroll_left() + ev.delta_y() as i32);
+        }
+    };
     view! {
-        <div class="tab-strip" role="tablist" aria-label="Editor tabs">
+        <div class="tab-strip">
+          <div class="tab-scroll" role="tablist" aria-label="Editor tabs" on:wheel=wheel>
             <For
                 each=tabs_here
                 key=|id| id.clone()
@@ -1457,7 +1703,17 @@ fn TabStrip() -> impl IntoView {
                         }
                     };
                     let label = title.clone();
-                    let hover = title.clone();
+                    let hover = {
+                        let (title, id) = (title.clone(), id.clone());
+                        move || match connection_of(&id) {
+                            Some(c) => format!("{} on {c}", title()),
+                            None => title(),
+                        }
+                    };
+                    let conn_name = {
+                        let id = id.clone();
+                        move || mixed.get().then(|| connection_of(&id)).flatten()
+                    };
                     let object = state.tab(&id).is_some_and(|t| t.object.is_some());
                     view! {
                         <div class="etab" class:object=object class:on=move || state.current().as_ref() == Some(&on)>
@@ -1466,6 +1722,7 @@ fn TabStrip() -> impl IntoView {
                                 title=hover
                                 on:click=move |_| tabs::show(show.clone())>
                                 {object.then(|| view! { <span class="etab-kind" aria-hidden="true">"▦"</span> })}
+                                {move || conn_name().map(|c| view! { <span class="etab-conn">{format!("{c} / ")}</span> })}
                                 {title}
                                 <Show when=changed.clone()>
                                     <span class="changed-dot" title="Changed since it was saved" aria-label="changed">"●"</span>
@@ -1477,7 +1734,9 @@ fn TabStrip() -> impl IntoView {
                     }
                 }
             />
+          </div>
             <button class="etab-new" aria-label="New tab" title="New tab" on:click=move |_| tabs::new_tab()>"+"</button>
+            <crate::pickers::TabList />
         </div>
     }
 }

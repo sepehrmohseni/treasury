@@ -3,6 +3,7 @@
 //! the SQL dialects in `treasury-sql`, MongoDB, Redis and CQL in their drivers.
 
 use crate::edit::TableRef;
+use crate::scope::ScopeChange;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -76,6 +77,9 @@ pub struct Flags {
     pub executes: bool,
     /// Never allowed on production, even with writes unlocked (Redis FLUSHALL, SHUTDOWN, ...).
     pub production_forbidden: bool,
+    /// Moves the session to another database or schema (`USE shop`, `SET search_path`).
+    #[serde(default)]
+    pub scope: Option<ScopeChange>,
 }
 
 /// One statement of a script and what Treasury found out about it.
@@ -157,6 +161,25 @@ pub trait Analyzer: Send + Sync {
         let _ = statement;
         Err("Results of this language cannot be edited in place yet.".to_owned())
     }
+
+    /// `statement`, a query that reads, narrowed on the server to the rows of its result that
+    /// match `filter`, in `order`; with neither, the statement as it is. The filter is written in
+    /// the language's own terms, such as a SQL condition. The error is the reason it cannot be,
+    /// written for the user.
+    fn refine(&self, statement: &str, filter: &str, order: &[Sort]) -> Result<String, String> {
+        let _ = (statement, filter, order);
+        Err("The rows of this result cannot be filtered or sorted.".to_owned())
+    }
+}
+
+/// A column the rows of a result are sorted by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sort {
+    /// The column's name, as the result names it.
+    pub column: String,
+    /// Largest first.
+    #[serde(default)]
+    pub descending: bool,
 }
 
 /// What one item of a SELECT list is, for mapping result columns back to the table.

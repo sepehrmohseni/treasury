@@ -47,6 +47,12 @@ pub fn App() -> impl IntoView {
         {
             crate::dialogs::apply_theme(&v);
         }
+        if let Some(v) = crate::home::setting(treasury_ipc::Setting::Density)
+            .await
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
+            crate::dialogs::apply_density(&v);
+        }
         // The one request Treasury makes on its own, unless it is turned off in Settings: at
         // start, then every few hours while it stays open.
         background_check().await;
@@ -64,6 +70,27 @@ pub fn App() -> impl IntoView {
             ev.prevent_default();
             if matches!(state.dialog.get_untracked(), Dialog::None | Dialog::Palette) {
                 state.dialog.set(Dialog::Shortcuts);
+            }
+            return;
+        }
+        // Ctrl+9 and Ctrl+0: the SQL tab's connection and database pickers.
+        let ctrl = ev.ctrl_key() || ev.meta_key();
+        if ctrl && !ev.shift_key() && matches!(ev.code().as_str(), "Digit9" | "Digit0") {
+            if matches!(state.dialog.get_untracked(), Dialog::None) {
+                ev.prevent_default();
+                crate::pickers::toggle(if ev.code() == "Digit9" {
+                    crate::state::Picker::Connection
+                } else {
+                    crate::state::Picker::Scope
+                });
+            }
+            return;
+        }
+        // Ctrl+E: the list of open tabs.
+        if ctrl && !ev.shift_key() && !ev.alt_key() && ev.code() == "KeyE" {
+            if matches!(state.dialog.get_untracked(), Dialog::None) {
+                ev.prevent_default();
+                crate::pickers::toggle(crate::state::Picker::Tabs);
             }
             return;
         }

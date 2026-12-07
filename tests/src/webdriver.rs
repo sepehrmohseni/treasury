@@ -27,6 +27,10 @@ pub mod key {
     pub const F1: char = '\u{E031}';
     /// The right arrow.
     pub const RIGHT: char = '\u{E014}';
+    /// Escape.
+    pub const ESCAPE: char = '\u{E00C}';
+    /// The down arrow.
+    pub const DOWN: char = '\u{E015}';
 }
 
 /// Fetches and compiles the page's WebAssembly, and says what happened.

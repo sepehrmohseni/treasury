@@ -16,9 +16,11 @@ pub mod exec;
 pub mod format;
 pub mod guard;
 pub mod health;
+pub mod inspect;
 pub mod json;
 pub mod plan;
 pub mod schema;
+pub mod scope;
 #[cfg(feature = "runtime")]
 pub mod task;
 pub mod uri;

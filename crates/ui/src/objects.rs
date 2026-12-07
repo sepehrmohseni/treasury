@@ -182,7 +182,7 @@ pub fn forget(tab: &str) {
 }
 
 /// `order` for reading: "id ↑, placed_at ↓".
-fn order_text(order: &[Sort]) -> String {
+pub fn order_text(order: &[Sort]) -> String {
     order
         .iter()
         .map(|s| format!("{} {}", s.column, if s.descending { "↓" } else { "↑" }))

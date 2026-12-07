@@ -7,7 +7,7 @@
 use serde_json::Value as Json;
 use treasury_core::analyze::{
     Analyzer, Classified, CountPlan, Destructive, EditSource, Flags, LimitPlan, Placeholder,
-    Projected, StatementClass,
+    Projected, Sort, StatementClass,
 };
 use treasury_core::edit::TableRef;
 
@@ -340,6 +340,79 @@ impl Analyzer for MongoAnalyzer {
     fn placeholders(&self, _statement: &str) -> Vec<Placeholder> {
         Vec::new()
     }
+
+    /// A find keeps its own filter and adds this one to it, and sorts in this order in place of
+    /// its own, so its documents can still be edited. An aggregation gets a `$match` and a
+    /// `$sort` stage after its own.
+    fn refine(&self, statement: &str, filter: &str, order: &[Sort]) -> Result<String, String> {
+        let pieces = pieces(statement);
+        let [piece] = pieces.as_slice() else {
+            return Err("Only the result of one command can be filtered or sorted.".into());
+        };
+        let mut doc = piece.doc.clone()?;
+        let filter = filter.trim();
+        let condition = match filter {
+            "" => None,
+            f => match serde_json::from_str::<Json>(f) {
+                Ok(Json::Object(m)) => Some(Json::Object(m)),
+                _ => {
+                    return Err(
+                        "The filter must be a JSON query document, such as {\"status\": \"open\"}."
+                            .into(),
+                    );
+                }
+            },
+        };
+        if condition.is_none() && order.is_empty() {
+            return Ok(statement.trim().to_owned());
+        }
+        let sort = Json::Object(
+            order
+                .iter()
+                .map(|s| {
+                    (
+                        s.column.clone(),
+                        Json::from(if s.descending { -1 } else { 1 }),
+                    )
+                })
+                .collect(),
+        );
+        match command_name(&doc) {
+            Some("find") => {
+                if let Some(c) = condition {
+                    let both = match doc.get("filter") {
+                        Some(own) if !empty_filter(Some(own)) => {
+                            serde_json::json!({ "$and": [own, c] })
+                        }
+                        _ => c,
+                    };
+                    doc.insert("filter".into(), both);
+                }
+                if !order.is_empty() {
+                    doc.insert("sort".into(), sort);
+                }
+            }
+            Some("aggregate") if !pipeline_writes(&doc) => {
+                let Some(Json::Array(stages)) = doc.get_mut("pipeline") else {
+                    return Err("The aggregate command has no pipeline.".into());
+                };
+                if let Some(c) = condition {
+                    stages.push(serde_json::json!({ "$match": c }));
+                }
+                if !order.is_empty() {
+                    stages.push(serde_json::json!({ "$sort": sort }));
+                }
+            }
+            _ => {
+                return Err(
+                    "Only the documents of a find or an aggregate that only reads can be \
+                     filtered or sorted."
+                        .into(),
+                );
+            }
+        }
+        Ok(Json::Object(doc).to_string())
+    }
 }
 
 #[cfg(test)]
@@ -350,6 +423,76 @@ mod tests {
         let c = MongoAnalyzer.classify(s);
         assert_eq!(c.len(), 1, "{s}");
         (c[0].class, c[0].flags.clone())
+    }
+
+    fn by(column: &str, descending: bool) -> Sort {
+        Sort {
+            column: column.into(),
+            descending,
+        }
+    }
+
+    #[test]
+    fn a_find_is_filtered_and_sorted_as_a_find() {
+        let a = MongoAnalyzer;
+        assert_eq!(
+            a.refine(
+                r#"{"find": "orders", "filter": {"status": "open"}, "limit": 5, "$db": "shop"}"#,
+                r#"{"total": {"$gt": 3}}"#,
+                &[by("total", true), by("_id", false)]
+            )
+            .unwrap(),
+            r#"{"find":"orders","filter":{"$and":[{"status":"open"},{"total":{"$gt":3}}]},"limit":5,"$db":"shop","sort":{"total":-1,"_id":1}}"#
+        );
+        assert_eq!(
+            a.refine(r#"{"find": "orders"}"#, r#"{"a": 1}"#, &[])
+                .unwrap(),
+            r#"{"find":"orders","filter":{"a":1}}"#
+        );
+        // Still a find: its documents can be edited.
+        let refined = a
+            .refine(r#"{"find": "orders", "filter": {}}"#, "", &[by("a", false)])
+            .unwrap();
+        assert!(a.edit_source(&refined).is_ok());
+        assert_eq!(
+            a.refine(r#" {"find": "o"} "#, " ", &[]).unwrap(),
+            r#"{"find": "o"}"#
+        );
+    }
+
+    #[test]
+    fn an_aggregation_gets_stages_after_its_own() {
+        assert_eq!(
+            MongoAnalyzer
+                .refine(
+                    r#"{"aggregate": "o", "pipeline": [{"$group": {"_id": "$s", "n": {"$sum": 1}}}], "cursor": {}}"#,
+                    r#"{"n": {"$gt": 1}}"#,
+                    &[by("n", true)]
+                )
+                .unwrap(),
+            r#"{"aggregate":"o","pipeline":[{"$group":{"_id":"$s","n":{"$sum":1}}},{"$match":{"n":{"$gt":1}}},{"$sort":{"n":-1}}],"cursor":{}}"#
+        );
+    }
+
+    #[test]
+    fn only_reads_are_refined() {
+        for (statement, filter) in [
+            (r#"{"delete": "o", "deletes": []}"#, ""),
+            (
+                r#"{"aggregate": "o", "pipeline": [{"$out": "x"}], "cursor": {}}"#,
+                "",
+            ),
+            (r#"{"find": "o"} {"find": "p"}"#, ""),
+            (r#"{"find": "o"}"#, "[1]"),
+            (r#"{"find": "o"}"#, "status = 'open'"),
+        ] {
+            assert!(
+                MongoAnalyzer
+                    .refine(statement, filter, &[by("a", false)])
+                    .is_err(),
+                "{statement} {filter}"
+            );
+        }
     }
 
     #[test]

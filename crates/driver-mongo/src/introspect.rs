@@ -177,27 +177,34 @@ impl MongoSession {
     }
 }
 
+impl MongoSession {
+    /// The databases the user may read.
+    pub(crate) async fn database_names(&self) -> Result<Vec<String>> {
+        let list = self
+            .meta(
+                "admin",
+                doc! {"listDatabases": 1, "nameOnly": true, "authorizedDatabases": true},
+            )
+            .await?;
+        Ok(list
+            .get_array("databases")
+            .map(|a| {
+                a.iter()
+                    .filter_map(Bson::as_document)
+                    .filter_map(|d| d.get_str("name").ok().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
 #[async_trait]
 impl Introspect for MongoSession {
     async fn children(&self, parent: &ObjectPath, query: &ChildQuery) -> Result<ChildPage> {
         let db = parent.find(ObjectKind::Database);
         match parent.0.as_slice() {
             [] => {
-                let list = self
-                    .meta(
-                        "admin",
-                        doc! {"listDatabases": 1, "nameOnly": true, "authorizedDatabases": true},
-                    )
-                    .await?;
-                let names = list
-                    .get_array("databases")
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Bson::as_document)
-                            .filter_map(|d| d.get_str("name").ok().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let names = self.database_names().await?;
                 let (names, next_cursor) = page(names, query);
                 Ok(ChildPage {
                     nodes: nodes(parent, ObjectKind::Database, names, true),

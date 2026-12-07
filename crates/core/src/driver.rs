@@ -10,6 +10,7 @@ use crate::exec::{ExecRequest, ExecStream};
 use crate::health::{Metric, MetricSet};
 use crate::plan::{ExplainMode, Plan};
 use crate::schema::{ChildPage, ChildQuery, ObjectDetails, ObjectPath};
+use crate::scope::{ScopeSupport, Scoping};
 use async_trait::async_trait;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,9 @@ pub struct Capabilities {
     pub read_only: ReadOnlyEnforcement,
     /// One statement can return several result sets.
     pub multiple_results: bool,
+    /// Switching the database or schema on the open connection.
+    #[serde(default)]
+    pub scope: Option<ScopeSupport>,
 }
 
 /// Plan support.
@@ -202,6 +206,11 @@ pub trait Session: Send + Sync {
 
     /// Row editing.
     fn edit(&self) -> Option<&dyn Edit> {
+        None
+    }
+
+    /// Switching databases and schemas.
+    fn scoping(&self) -> Option<&dyn Scoping> {
         None
     }
 }

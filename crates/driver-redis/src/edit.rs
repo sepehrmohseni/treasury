@@ -6,7 +6,7 @@
 //! schema, the key as the table. A new expiry for the key runs last, as EXPIRE or PERSIST.
 
 use crate::lang::quote;
-use crate::session::RedisSession;
+use crate::session::{RedisSession, in_db};
 use async_trait::async_trait;
 use treasury_core::driver::Edit;
 use treasury_core::edit::{Changeset, Expiry, RowChange, TableRef};
@@ -177,6 +177,11 @@ impl Edit for RedisSession {
         let commands = commands(changes)?;
         let mut pipe = redis::pipe();
         pipe.atomic();
+        // The database the edited result was read from, which the shared connection may have
+        // left for another tab's.
+        if let Some(db) = self.selected_db() {
+            pipe.cmd("SELECT").arg(db).ignore();
+        }
         for words in &commands {
             let mut cmd = redis::cmd(&words[0]);
             for w in &words[1..] {
@@ -204,9 +209,17 @@ impl Edit for RedisSession {
     /// The key's time to live. A key that does not exist yet has none to show.
     async fn expiry(&self, table: &TableRef) -> Result<Option<Expiry>> {
         let mut conn = self.conn().await;
-        let ttl: i64 = self
-            .meta(&mut conn, redis::cmd("TTL").arg(&table.table))
-            .await?;
+        let ttl: i64 = tokio::time::timeout(
+            self.metadata_timeout,
+            in_db(
+                &mut conn,
+                self.selected_db(),
+                redis::cmd("TTL").arg(&table.table),
+            ),
+        )
+        .await
+        .map_err(|_| Error::timeout(self.metadata_timeout))?
+        .map_err(|e| self.map(&e))?;
         Ok(match ttl {
             -1 => Some(Expiry::Never),
             t if t >= 0 => Some(Expiry::After(t.cast_unsigned())),

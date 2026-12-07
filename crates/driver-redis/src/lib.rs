@@ -13,6 +13,7 @@ mod edit;
 mod error;
 mod introspect;
 pub mod lang;
+mod scope;
 mod session;
 mod value;
 

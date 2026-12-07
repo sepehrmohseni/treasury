@@ -16,7 +16,8 @@ treasury-tunnel.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 secrecy.workspace = true
-serde_json.workspace = true
+# Commands are read in the order they are written: their name comes first.
+serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }

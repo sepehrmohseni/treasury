@@ -4,6 +4,7 @@
 //! Rows are identified by the key values the server sent, never by what the grid displays, so
 //! formatting cannot change which row an edit reaches.
 
+use crate::scope::Side;
 use crate::{Running, Runtime, guard_error};
 use std::collections::BTreeMap;
 use treasury_core::config::Family;
@@ -116,7 +117,10 @@ impl Runtime {
                     .collect(),
                 reason: None,
                 expiry: match (t.expires, live.session.edit()) {
-                    (true, Some(e)) => e.expiry(&t.table).await?,
+                    (true, Some(e)) => {
+                        let _there = live.enter(Side::Session, r.scope.as_ref()).await?;
+                        e.expiry(&t.table).await?
+                    }
                     _ => None,
                 },
             },
@@ -152,11 +156,13 @@ impl Runtime {
             ));
         }
         let changes = self.changeset(&r, set, edits).await?;
-        live.session
+        let editor = live
+            .session
             .edit()
-            .ok_or_else(|| Error::unsupported("This connection cannot edit rows."))?
-            .apply(&changes)
-            .await
+            .ok_or_else(|| Error::unsupported("This connection cannot edit rows."))?;
+        // In the database the rows were read from, which another tab may have moved away from.
+        let _there = live.enter(Side::Session, r.scope.as_ref()).await?;
+        editor.apply(&changes).await
     }
 
     /// The table and key behind result set `set`, or why its rows cannot be edited. Found once
@@ -196,7 +202,10 @@ impl Runtime {
         let Some(finder) = finder else {
             return Ok(Err("Rows of this connection cannot be edited.".into()));
         };
-        let key_columns = finder.row_key(&source.table).await?;
+        let key_columns = {
+            let _there = live.enter(Side::Meta, r.scope.as_ref()).await?;
+            finder.row_key(&source.table).await?
+        };
         if key_columns.is_empty() {
             return Ok(Err(format!(
                 "{} has no primary key or unique key, so Treasury cannot tell its rows apart.",
@@ -231,7 +240,10 @@ impl Runtime {
         };
         // Asked on the session that applies the edits, which has the key's database selected.
         let expires = match live.session.edit() {
-            Some(e) => e.expiry(&source.table).await?.is_some(),
+            Some(e) => {
+                let _there = live.enter(Side::Session, r.scope.as_ref()).await?;
+                e.expiry(&source.table).await?.is_some()
+            }
             None => false,
         };
         let target = Target {

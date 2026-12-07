@@ -5,23 +5,21 @@
 //! clauses of its own. The clauses are then added to the text, and the result is parsed again:
 //! it is used only if its AST is the page's SELECT with exactly that WHERE and ORDER BY. The
 //! condition is kept as typed, so a server error points at the text the user wrote.
+//!
+//! The result of a query typed in the editor is narrowed the same way, around the query: see
+//! [`refine`].
 
 use crate::dialect::parser_dialect;
 use crate::render;
-use sqlparser::ast::{Expr, OrderByKind, OrderBySort, SetExpr, Statement, visit_statements};
+use sqlparser::ast::{
+    Expr, OrderByKind, OrderBySort, Query, SetExpr, Statement, TableFactor, visit_statements,
+};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Token;
 use std::ops::ControlFlow;
 use treasury_core::driver::SqlDialect;
 
-/// A column the rows are sorted by.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sort {
-    /// The column's name, as the result names it.
-    pub column: String,
-    /// Largest first.
-    pub descending: bool,
-}
+pub use treasury_core::analyze::Sort;
 
 /// The order after a click on `column`'s header. A click sorts by that column alone, smallest
 /// first, then largest first, then not at all. With `add` (a shift-click) the other columns
@@ -86,19 +84,8 @@ pub fn narrow(
         text.push_str(filter);
     }
     if !order.is_empty() {
-        let columns: Vec<String> = order
-            .iter()
-            .map(|s| {
-                let name = render::ident(dialect, &s.column);
-                if s.descending {
-                    format!("{name} DESC")
-                } else {
-                    name
-                }
-            })
-            .collect();
         text.push_str("\nORDER BY ");
-        text.push_str(&columns.join(", "));
+        text.push_str(&order_list(dialect, order));
     }
     let again = Parser::parse_sql(&*parser, &text).map_err(|_| unreadable())?;
     let [Statement::Query(narrowed)] = again.as_slice() else {
@@ -115,6 +102,132 @@ pub fn narrow(
         return Err(unreadable().into());
     }
     Ok(text)
+}
+
+/// The name the outer SELECT of [`refine`] gives the query it reads from.
+const RESULT: &str = "result";
+
+/// `statement`, a query typed in the editor, reading only the rows of its result that match
+/// `filter`, in `order`. The query becomes a derived table of an outer SELECT, so it runs as
+/// typed; with neither a filter nor an order it comes back as it is. The outer SELECT is parsed
+/// again and used only if it holds exactly that query, condition and order.
+pub fn refine(
+    dialect: SqlDialect,
+    statement: &str,
+    filter: &str,
+    order: &[Sort],
+) -> Result<String, String> {
+    let parser = parser_dialect(dialect);
+    let unreadable = || "Treasury could not add the filter or the sort to this statement.";
+    let text = statement.trim().trim_end_matches(';').trim_end();
+    let parsed = Parser::parse_sql(&*parser, text).map_err(|_| unreadable())?;
+    let [Statement::Query(query)] = parsed.as_slice() else {
+        return Err("Only the rows of a query can be filtered or sorted.".into());
+    };
+    if !plain_read(query) {
+        return Err(
+            "Only the rows of a query that only reads, without INTO, FOR UPDATE or FOR XML, \
+             can be filtered or sorted."
+                .into(),
+        );
+    }
+    let filter = without_where(filter.trim());
+    let condition = if filter.is_empty() {
+        None
+    } else {
+        Some(condition(dialect, filter)?)
+    };
+    if condition.is_none() && order.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let mut inner = text.to_owned();
+    if dialect == SqlDialect::MsSql && query.order_by.is_some() && !limited(query) {
+        // T-SQL accepts the ORDER BY of a derived table only with TOP or OFFSET.
+        inner.push_str("\nOFFSET 0 ROWS");
+    }
+    let inner_parsed = Parser::parse_sql(&*parser, &inner).map_err(|_| unreadable())?;
+    let [Statement::Query(inner_query)] = inner_parsed.as_slice() else {
+        return Err(unreadable().into());
+    };
+    // On lines of their own, so a comment at the end of the query or the condition ends there.
+    let from = format!(
+        "SELECT * FROM (\n{{}}\n) AS {}",
+        render::ident(dialect, RESULT)
+    );
+    let mut out = from.replace("{}", &inner);
+    if condition.is_some() {
+        out.push_str("\nWHERE ");
+        out.push_str(filter);
+    }
+    if !order.is_empty() {
+        out.push_str("\nORDER BY ");
+        out.push_str(&order_list(dialect, order));
+    }
+    let again = Parser::parse_sql(&*parser, &out).map_err(|_| unreadable())?;
+    let [Statement::Query(got)] = again.as_slice() else {
+        return Err(unreadable().into());
+    };
+    let mut got = got.as_ref().clone();
+    let SetExpr::Select(select) = got.body.as_mut() else {
+        return Err(unreadable().into());
+    };
+    if select.selection.take() != condition || !ordered_by(got.order_by.take(), order) {
+        return Err(unreadable().into());
+    }
+    // What is left must be the outer SELECT around the query, and nothing else.
+    let shape =
+        Parser::parse_sql(&*parser, &from.replace("{}", "SELECT 1")).map_err(|_| unreadable())?;
+    let [Statement::Query(shape)] = shape.as_slice() else {
+        return Err(unreadable().into());
+    };
+    let mut expected = shape.as_ref().clone();
+    if let SetExpr::Select(select) = expected.body.as_mut()
+        && let Some(TableFactor::Derived { subquery, .. }) =
+            select.from.first_mut().map(|f| &mut f.relation)
+    {
+        *subquery = inner_query.clone();
+    }
+    if got != expected {
+        return Err(unreadable().into());
+    }
+    Ok(out)
+}
+
+/// Whether `query` only reads and can be read from as a derived table.
+fn plain_read(query: &Query) -> bool {
+    let mut writes = false;
+    let _ = visit_statements(query, |s| {
+        if !matches!(s, Statement::Query(_)) {
+            writes = true;
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    let into = matches!(query.body.as_ref(), SetExpr::Select(s) if s.into.is_some());
+    !writes && !into && query.locks.is_empty() && query.for_clause.is_none()
+}
+
+/// Whether `query` reads only some of its rows, with LIMIT, FETCH, TOP or OFFSET.
+fn limited(query: &Query) -> bool {
+    query.limit_clause.is_some()
+        || query.fetch.is_some()
+        || matches!(query.body.as_ref(), SetExpr::Select(s) if s.top.is_some())
+}
+
+/// `order` as the list of an ORDER BY clause.
+fn order_list(dialect: SqlDialect, order: &[Sort]) -> String {
+    order
+        .iter()
+        .map(|s| {
+            let name = render::ident(dialect, &s.column);
+            if s.descending {
+                format!("{name} DESC")
+            } else {
+                name
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `filter` without a `WHERE` typed before it.
@@ -332,6 +445,104 @@ mod tests {
             crate::limit::plan(&rules, &text, 1000),
             treasury_core::analyze::LimitPlan::Rewritten { text, .. }
                 if text.starts_with("SELECT TOP 1000 * FROM [t]")
+        ));
+    }
+
+    #[test]
+    fn a_query_is_read_from_with_the_filter_and_the_order() {
+        assert_eq!(
+            refine(
+                D::Postgres,
+                "SELECT id, total FROM orders WHERE paid;",
+                "total > 100",
+                &[desc("total")]
+            )
+            .unwrap(),
+            "SELECT * FROM (\nSELECT id, total FROM orders WHERE paid\n) AS \"result\"\n\
+             WHERE total > 100\nORDER BY \"total\" DESC"
+        );
+        assert_eq!(
+            refine(D::MySql, "select a from t -- why", "", &[asc("a")]).unwrap(),
+            "SELECT * FROM (\nselect a from t -- why\n) AS `result`\nORDER BY `a`"
+        );
+        assert_eq!(
+            refine(
+                D::Postgres,
+                "WITH x AS (SELECT 1 AS n) SELECT n FROM x UNION ALL SELECT 2",
+                "",
+                &[asc("n")]
+            )
+            .unwrap(),
+            "SELECT * FROM (\nWITH x AS (SELECT 1 AS n) SELECT n FROM x UNION ALL SELECT 2\n) \
+             AS \"result\"\nORDER BY \"n\""
+        );
+        // Neither: the query as typed.
+        assert_eq!(
+            refine(D::Postgres, " SELECT 1; ", "", &[]).unwrap(),
+            "SELECT 1"
+        );
+    }
+
+    #[test]
+    fn t_sql_keeps_the_order_of_a_query_it_reads_from() {
+        assert_eq!(
+            refine(D::MsSql, "SELECT a FROM t ORDER BY a", "a > 1", &[]).unwrap(),
+            "SELECT * FROM (\nSELECT a FROM t ORDER BY a\nOFFSET 0 ROWS\n) AS [result]\nWHERE a > 1"
+        );
+        assert_eq!(
+            refine(
+                D::MsSql,
+                "SELECT TOP 5 a FROM t ORDER BY a",
+                "",
+                &[desc("a")]
+            )
+            .unwrap(),
+            "SELECT * FROM (\nSELECT TOP 5 a FROM t ORDER BY a\n) AS [result]\nORDER BY [a] DESC"
+        );
+    }
+
+    #[test]
+    fn only_a_query_that_only_reads_is_refined() {
+        for statement in [
+            "DELETE FROM t",
+            "UPDATE t SET a = 1",
+            "SELECT 1; SELECT 2",
+            "SELECT * INTO copy FROM t",
+            "SELECT * FROM t FOR UPDATE",
+            "WITH d AS (DELETE FROM t RETURNING id) SELECT id FROM d",
+            "not sql",
+        ] {
+            assert!(
+                refine(D::Postgres, statement, "a = 1", &[]).is_err(),
+                "{statement}"
+            );
+        }
+        assert!(refine(D::MsSql, "SELECT a FROM t FOR XML AUTO", "", &[asc("a")]).is_err());
+    }
+
+    #[test]
+    fn a_refined_filter_is_one_condition_and_nothing_else() {
+        for f in [
+            "1 = 1; drop table t",
+            "a = 1) AS x; drop table t; select * from (select 1",
+            "a = 1 order by b",
+            "a = 1 /* unclosed",
+        ] {
+            assert!(
+                refine(D::Postgres, "SELECT a FROM t", f, &[]).is_err(),
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_row_limit_applies_to_a_refined_query() {
+        let rules = crate::dialect::rules(D::Postgres);
+        let text = refine(D::Postgres, "SELECT a FROM t", "", &[desc("a")]).unwrap();
+        assert!(matches!(
+            crate::limit::plan(&rules, &text, 1000),
+            treasury_core::analyze::LimitPlan::Rewritten { text, .. }
+                if text.ends_with("ORDER BY \"a\" DESC LIMIT 1000")
         ));
     }
 
