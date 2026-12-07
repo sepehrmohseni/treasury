@@ -19,10 +19,9 @@
       <span>Treasury</span>
     </a>
     <nav aria-label="Page">
-      <a href="#download">Download</a>
-      <a href="#statements">How it decides</a>
-      <a href="#engines">Engines</a>
+      <a href="#features">Features</a>
       <a href="https://github.com/sepehrmohseni/treasury">Source</a>
+      <a class="nav-get" href="#download">Download</a>
     </nav>
   </div>
 </header>
@@ -32,10 +31,48 @@
     <h1>A database client that reads your SQL before the server does.</h1>
     <div class="hero-text">
       <p class="lede">Treasury is an open-source database client for PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey, for Linux, macOS and Windows. It knows which statements write, counts the rows an UPDATE or DELETE would change, and keeps production read-only until you unlock it.</p>
+      <p class="cta"><a class="button" href="#download">Download Treasury</a> <a href="#features">See what it does</a></p>
       <!-- release:start -->
       <p class="status"><span class="pill">In development</span> No release yet. <a href="https://github.com/sepehrmohseni/treasury/commits/main">Follow the work</a></p>
       <!-- release:end -->
     </div>
+  </section>
+
+  <figure class="wrap shot">
+    <img src="screenshot.png" width="1280" height="800" alt="Treasury with a PostgreSQL connection open: the menu bar and toolbar across the top, the navigator tree of schemas and tables on the left, a SQL editor with its toolbar down its side, the rows of a query in a grid below it, and the selected row beside the grid.">
+  </figure>
+
+  <section class="wrap" id="features" aria-labelledby="features-title">
+    <div class="section-head">
+      <h2 id="features-title">What you work with</h2>
+      <p>One window, laid out the way database clients have been for years: a menu bar, a toolbar, the navigator on the left and editors beside it.</p>
+    </div>
+    <dl class="facts">
+      <div>
+        <dt>Navigator</dt>
+        <dd>Every connection in one tree: databases, schemas, tables, views, functions, sequences and indexes, with the server's own schemas tucked away until you ask for them.</dd>
+      </div>
+      <div>
+        <dt>SQL editor</dt>
+        <dd>Pick the connection and the database or schema for each tab. Run the statement under the cursor or the whole script, see the plan, format, and get table and column names as you type.</dd>
+      </div>
+      <div>
+        <dt>Tables</dt>
+        <dd>Double-click a table for its columns, indexes, foreign keys and DDL, and its rows. Filter and sort on the server, edit cells, add and delete rows, and review the statements before they run.</dd>
+      </div>
+      <div>
+        <dt>Transactions</dt>
+        <dd>Auto-commit or manual commit per connection, with Commit and Roll back in the toolbar and a count of what waits.</dd>
+      </div>
+      <div>
+        <dt>Import and export</dt>
+        <dd>Read rows from CSV, TSV, Excel and OpenDocument files into a table in one transaction. Export any result or table to CSV, Excel, JSON, NDJSON or Parquet.</dd>
+      </div>
+      <div>
+        <dt>Keyboard</dt>
+        <dd>Every action is in a menu with its shortcut. Ctrl+K finds any connection, table, saved query or action by part of its name.</dd>
+      </div>
+    </dl>
   </section>
 
   <section class="wrap" id="download" aria-labelledby="download-title">

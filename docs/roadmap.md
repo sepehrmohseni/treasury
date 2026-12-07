@@ -1,10 +1,10 @@
 # Roadmap
 
-Treasury 0.4.0 is a database client for everyday work on PostgreSQL, MySQL, MariaDB, SQL Server,
+Treasury 0.5.0 is a database client for everyday work on PostgreSQL, MySQL, MariaDB, SQL Server,
 MongoDB, Redis and Valkey: connect, browse, query in tabs that each pick their connection and
 database, filter, sort, read and chart results, edit rows, import and export them, commit by
 hand when you choose, and see how the server runs a statement, with the guardrails around every
-statement. The [README](../README.md) lists what it does. Everything below comes after it,
+statement, and every action in a menu, a toolbar and a shortcut. The [README](../README.md) lists what it does. Everything below comes after it,
 roughly in this order. Nothing here is promised for a date; each item ships when it is finished
 and tested, and the list changes as people ask for things.
 
@@ -16,6 +16,9 @@ Ideas and requests are welcome as [issues](https://github.com/sepehrmohseni/trea
 - Comparing the schema, or the rows of a table, on two connections, with the statements that
   make one like the other to read and run.
 - Charts grouped by a column, and stacked bars and areas.
+- Fetching the next page of rows, or all of them, from the result bar.
+- Following a foreign key value to the row it points at.
+- Parameters such as `:name` in a statement, asked for before it runs.
 
 ## More engines
 
