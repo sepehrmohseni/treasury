@@ -3,6 +3,13 @@
 Notable changes to Treasury, grouped as Added, Changed and Fixed. Versions follow Semantic
 Versioning.
 
+## 0.3.0 (2026-12-07)
+
+### Added
+
+- What throws data away asks first on every connection
+- Each SQL tab picks its connection and database, and any result filters and sorts
+
 ## 0.2.0 (2026-12-06)
 
 ### Added
