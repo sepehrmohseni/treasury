@@ -12,7 +12,7 @@ publish.workspace = true
 
 [dependencies]
 csv = "1.4.0"
-calamine = { version = "0.39.0", default-features = false }
+calamine = { version = "0.40.0", default-features = false }
 encoding_rs = "0.8.44"
 
 [dev-dependencies]
