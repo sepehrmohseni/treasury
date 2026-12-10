@@ -16,7 +16,7 @@ async-trait.workspace = true
 secrecy.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "macros"] }
-russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh = { version = "0.66.1", default-features = false, features = ["ring", "rsa", "flate2"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7.1"
 pkcs8 = { version = "0.11.0", features = ["encryption", "pem", "std"] }
