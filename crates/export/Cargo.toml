@@ -19,7 +19,7 @@ csv = "1.4.0"
 parquet = { version = "60.2.0", default-features = false, features = ["arrow", "snap"] }
 arrow-array = "60.2.0"
 arrow-schema = "60.2.0"
-rust_xlsxwriter = { version = "0.105.0", default-features = false, features = ["constant_memory"] }
+rust_xlsxwriter = { version = "0.106.0", default-features = false, features = ["constant_memory"] }
 
 [dev-dependencies]
 futures.workspace = true
