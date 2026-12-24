@@ -22,7 +22,7 @@ tokio-util = { version = "0.7.18", features = ["compat"] }
 # tiberius 0.13 hard-codes the aws-lc provider; this continuation takes the process default (ring).
 tiberius = { package = "tiberius-ng", version = "0.13.2", default-features = false, features = ["rustls-no-provider", "tds80", "tds73"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 
 [lints]
 workspace = true

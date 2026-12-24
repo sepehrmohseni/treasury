@@ -12,12 +12,12 @@ publish.workspace = true
 
 [dependencies]
 csv = "1.4.0"
-calamine = { version = "0.39.0", default-features = false }
+calamine = { version = "0.40.0", default-features = false }
 encoding_rs = "0.8.44"
 
 [dev-dependencies]
 tempfile.workspace = true
-rust_xlsxwriter = { version = "0.105.0", default-features = false }
+rust_xlsxwriter = { version = "0.107.0", default-features = false }
 zip = { version = "9.8.2", default-features = false }
 
 [lints]
