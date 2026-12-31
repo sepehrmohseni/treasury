@@ -33,7 +33,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 [dev-dependencies]
 treasury-tests.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-testcontainers = { version = "0.28.0", default-features = false }
+testcontainers = { version = "0.29.2", default-features = false }
 
 [lints]
 workspace = true
